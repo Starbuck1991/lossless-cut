@@ -41,6 +41,7 @@ import type { ApiActionRequest, Config } from '../common/types.js';
 import * as ffmpeg from './ffmpeg.js';
 import * as compatPlayer from './compatPlayer.js';
 import { downloadMediaUrl } from './ffmpeg.js';
+import { exportCfrPcm } from './cfrPcmExport.js';
 import { hasDisabledNetworking, setDisableNetworking } from './networking.js';
 
 
@@ -470,7 +471,35 @@ function sendOsNotification(options: NotificationConstructorOptions) {
   notification.show();
 }
 
+let cfrExportController: AbortController | undefined;
+
+async function exportCfrPcmFromRenderer(options: { input: string, output: string, segments: { start: number, end: number }[] }) {
+  if (cfrExportController != null) throw new Error('A CFR export is already running.');
+  const controller = new AbortController();
+  cfrExportController = controller;
+  try {
+    return await exportCfrPcm({
+      ...options,
+      verifyHashes: true,
+      signal: controller.signal,
+      tools: {
+        probe: async (args) => (await ffmpeg.runFfprobe(args, { timeout: 600000 })).stdout,
+        ffmpeg: (args) => ffmpeg.runFfmpeg(args),
+      },
+    });
+  } finally {
+    cfrExportController = undefined;
+  }
+}
+
+function cancelCfrPcmExport() {
+  cfrExportController?.abort();
+  ffmpeg.abortFfmpegs();
+}
+
 const remoteApi = {
+  exportCfrPcm: exportCfrPcmFromRenderer,
+  cancelCfrPcmExport,
   pathExists,
   downloadMediaUrl,
   fileTypeFromFile,

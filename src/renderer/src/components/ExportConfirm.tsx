@@ -119,6 +119,7 @@ function ExportConfirm({
   visible,
   onClosePress,
   onExportConfirm,
+  onExportCfr,
   outFormat,
   renderOutFmt,
   outputDir,
@@ -149,6 +150,7 @@ function ExportConfirm({
   visible: boolean,
   onClosePress: () => void,
   onExportConfirm: () => void,
+  onExportCfr?: (() => void) | undefined,
   outFormat: string | undefined,
   renderOutFmt: (style: CSSProperties) => ReactNode,
   outputDir: string | undefined,
@@ -376,6 +378,20 @@ function ExportConfirm({
       <table className={styles['options']}>
         <tbody>
           {notices.generic.map((notice) => renderGenericNotice(notice))}
+          {onExportCfr != null && (
+            <tr>
+              <td colSpan={3} style={{ padding: '.6em 0' }}>
+                <button type="button" onClick={onExportCfr} style={{ padding: '.5em 1em', cursor: 'pointer' }}>
+                  {i18n.language.toLowerCase().startsWith('es') ? 'Exportar CFR sin recodificar (experimental)' : 'Export CFR without re-encoding (experimental)'}
+                </button>
+                <div style={{ fontSize: '.85em', marginTop: '.4em' }}>
+                  {i18n.language.toLowerCase().startsWith('es')
+                    ? 'MOV HEVC 60 FPS + PCM 24 bits/48 kHz. Amplía ambos extremos a fotogramas clave, une los segmentos seleccionados, verifica CFR y SHA-256. Genera un MOV independiente (-cfr.mov). No aplica las opciones de exportación normales.'
+                    : 'MOV HEVC 60 FPS + PCM 24-bit/48 kHz. Expands both boundaries to keyframes, merges selected segments, verifies CFR and SHA-256. Creates a separate MOV (-cfr.mov). Standard export options do not apply.'}
+                </div>
+              </td>
+            </tr>
+          )}
 
           {segmentsOrInverse.selected.length !== segmentsOrInverse.all.length && (
             <tr>

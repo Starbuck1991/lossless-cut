@@ -1059,6 +1059,60 @@ function App() {
 
   const willMerge = segmentsToExport.length > 1 && autoMerge;
 
+  // Separate, opt-in export path for the OBS profile supported by the CFR/PCM engine.
+  const canExportCfr = filePath != null && outputDir != null
+    && filePath.toLowerCase().endsWith('.mov')
+    && !isEncoding && outputPlaybackRate === 1 && !segmentsToChaptersOnly
+    && !isRotationSet && !haveInvalidSegs && segmentsToExport.length > 0
+    && mainStreams.length === 2
+    && mainStreams.some((s) => s.codec_type === 'video' && s.codec_name === 'hevc')
+    && mainStreams.some((s) => s.codec_type === 'audio' && s.codec_name === 'pcm_s24le' && Number(s.sample_rate) === 48000 && s.channels === 2)
+    && copyFileStreams.filter((s) => s.streamIds.length > 0).length === 1
+    && copyFileStreams.some((s) => s.path === filePath && s.streamIds.length === 2);
+
+  const onExportCfr = useCallback(async () => {
+    if (!canExportCfr || filePath == null || outputDir == null || workingRef.current) return;
+    const output = getOutPath({ customOutDir, filePath, fileName: parsePath(filePath).name + '-cfr.mov' });
+    const spanish = i18n.language.toLowerCase().startsWith('es');
+    const controller = new AbortController();
+    const cancel = () => { void mainApi.cancelCfrPcmExport().catch(console.error); };
+    controller.signal.addEventListener('abort', cancel, { once: true });
+    setExportConfirmOpen(false);
+    setWorking({ text: spanish ? 'Exportando CFR sin recodificar' : 'Exporting CFR without re-encoding', abortController: controller });
+    setProgress(undefined);
+    emitEvent({ eventName: 'export-start', path: filePath });
+    try {
+      const result = await mainApi.exportCfrPcm({
+        input: filePath,
+        output,
+        segments: segmentsToExport.map(({ start, end }) => ({ start, end })),
+      });
+      const warnings = result.overlaps
+        ? [spanish ? 'Los cortes ampliados se solapan: puede repetirse contenido.' : 'Expanded cuts overlap: content may repeat.']
+        : [];
+      const notices = [spanish
+        ? 'CFR de 60 FPS y audio PCM verificados. Los SHA-256 de los paquetes de video y de las muestras de audio coinciden con el original.'
+        : 'Verified 60 FPS CFR and PCM audio. Video packet and audio sample SHA-256 hashes match the source.'];
+      if (!hideAllNotifications) {
+        showOsNotification(i18n.t('Export finished'));
+        openCutFinishedDialog({ filePath: output, warnings, notices });
+      }
+      setExportCount((c) => c + 1);
+      setCurrentFileExportCount((c) => c + 1);
+      emitEvent({ eventName: 'export-complete', paths: [output] });
+    } catch (err) {
+      emitEvent({ eventName: 'export-complete' });
+      if (!controller.signal.aborted) {
+        console.error(err);
+        errorToast(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      controller.signal.removeEventListener('abort', cancel);
+      setWorking(undefined);
+      setProgress(undefined);
+    }
+  }, [canExportCfr, filePath, outputDir, customOutDir, workingRef, setWorking, segmentsToExport, hideAllNotifications, showOsNotification, openCutFinishedDialog]);
+
   const onExportConfirm = useCallback(async () => {
     invariant(filePath != null && outputDir != null);
     emitEvent({ eventName: 'export-start', path: filePath });
@@ -2786,7 +2840,7 @@ function App() {
 
                 {/* Dialogs */}
 
-                <ExportConfirm areWeCutting={areWeCutting} segmentsOrInverse={segmentsOrInverse} segmentsToExport={segmentsToExport} willMerge={willMerge} visible={exportConfirmOpen} onClosePress={closeExportConfirm} onExportConfirm={onExportConfirm} renderOutFmt={renderOutFmt} outputDir={outputDir} numStreamsTotal={numStreamsTotal} numStreamsToCopy={numStreamsToCopy} onShowStreamsSelectorClick={handleShowStreamsSelectorClick} outFormat={fileFormat} cutFileTemplate={cutFileTemplateOrDefault} cutMergedFileTemplate={cutMergedFileTemplateOrDefault} generateCutFileNames={generateCutFileNames} generateCutMergedFileNames={generateCutMergedFileNames} currentSegIndexSafe={currentSegIndexSafe} mainCopiedThumbnailStreams={mainCopiedThumbnailStreams} hvc1NeededStreams={hvc1NeededStreams} needSmartCut={needSmartCut} isEncoding={isEncoding} encBitrate={encBitrate} setEncBitrate={setEncBitrate} toggleSettings={toggleSettings} outputPlaybackRate={outputPlaybackRate} lossyMode={lossyMode} neighbouringKeyFrames={neighbouringKeyFrames} findNearestKeyFrameTime={findNearestKeyFrameTime} />
+                <ExportConfirm areWeCutting={areWeCutting} segmentsOrInverse={segmentsOrInverse} segmentsToExport={segmentsToExport} willMerge={willMerge} visible={exportConfirmOpen} onClosePress={closeExportConfirm} onExportConfirm={onExportConfirm} onExportCfr={canExportCfr ? onExportCfr : undefined} renderOutFmt={renderOutFmt} outputDir={outputDir} numStreamsTotal={numStreamsTotal} numStreamsToCopy={numStreamsToCopy} onShowStreamsSelectorClick={handleShowStreamsSelectorClick} outFormat={fileFormat} cutFileTemplate={cutFileTemplateOrDefault} cutMergedFileTemplate={cutMergedFileTemplateOrDefault} generateCutFileNames={generateCutFileNames} generateCutMergedFileNames={generateCutMergedFileNames} currentSegIndexSafe={currentSegIndexSafe} mainCopiedThumbnailStreams={mainCopiedThumbnailStreams} hvc1NeededStreams={hvc1NeededStreams} needSmartCut={needSmartCut} isEncoding={isEncoding} encBitrate={encBitrate} setEncBitrate={setEncBitrate} toggleSettings={toggleSettings} outputPlaybackRate={outputPlaybackRate} lossyMode={lossyMode} neighbouringKeyFrames={neighbouringKeyFrames} findNearestKeyFrameTime={findNearestKeyFrameTime} />
 
                 <Dialog.Root open={streamsSelectorShown} onOpenChange={setStreamsSelectorShown}>
                   <Dialog.Portal>

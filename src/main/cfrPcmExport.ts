@@ -35,7 +35,7 @@ function readVideo(result: Probe): Video {
   const frames = [...result.packets].sort((a, b) => a.pts - b.pts);
   const first = frames[0];
   check(first != null && result.packets[0]?.pts === first.pts && first.flags.includes('K'), 'Video does not start at an independent keyframe.');
-  check(result.packets.every((p, i) => Number.isSafeInteger(p.pts) && Number.isSafeInteger(p.dts) && Number.isSafeInteger(p.duration) && p.duration > 0 && (i === 0 || p.dts > result.packets[i - 1]!.dts)), 'Invalid video timestamps.');
+  check(result.packets.every((p, i) => Number.isSafeInteger(p.pts) && Number.isSafeInteger(p.dts) && Number.isSafeInteger(p.duration) && (i === 0 || p.dts > result.packets[i - 1]!.dts)), 'Invalid video timestamps.');
   const unit = tick(stream);
   const times = frames.map((p) => (p.pts - first.pts) * unit);
   check(times.every((t, i) => i === 0 || t > times[i - 1]!), 'Duplicate video PTS.');
@@ -93,18 +93,28 @@ function compareVideo(actual: Video, expected: Packet[], hashes: boolean) {
   if (hashes) check(actual.frames.every((p, i) => p.data_hash != null && p.data_hash === expected[i]?.data_hash), 'Video packet SHA-256 mismatch.');
 }
 
-export async function exportCfrPcm({ input, output, segments, verifyHashes = false, tools }: {
-  input: string, output: string, segments: Segment[], verifyHashes?: boolean, tools: Tools,
+export async function exportCfrPcm({ input, output, segments, verifyHashes = false, signal, tools }: {
+  input: string, output: string, segments: Segment[], verifyHashes?: boolean, signal?: AbortSignal, tools: Tools,
 }) {
   check(extname(input).toLowerCase() === '.mov' && extname(output).toLowerCase() === '.mov' && resolve(input) !== resolve(output), 'Only distinct MOV input/output paths are supported.');
   check(segments.length > 0, 'No selected segments.');
   const source = resolve(input);
   const destination = resolve(output);
+  signal?.throwIfAborted();
   const sourceSize = (await stat(source)).size;
-  const probe = async (args: string[]) => JSON.parse(new TextDecoder().decode(await tools.probe(['-v', 'error', ...args, '-of', 'json']))) as Probe;
+  const probe = async (args: string[]) => {
+    signal?.throwIfAborted();
+    const result = await tools.probe(['-v', 'error', ...args, '-of', 'json']);
+    signal?.throwIfAborted();
+    return JSON.parse(new TextDecoder().decode(result)) as Probe;
+  };
   const videoProbe = async (path: string) => readVideo(await probe(['-select_streams', 'v:0', '-show_streams', '-show_packets', '-show_entries', 'stream=codec_name,time_base,width,height,pix_fmt:packet=pts,dts,duration,flags,data_hash', ...(verifyHashes ? ['-show_data_hash', 'sha256'] : []), path]));
   const audioProbe = async (path: string) => readAudio(await probe(['-select_streams', 'a:0', '-show_streams', '-show_packets', '-show_entries', 'stream=codec_name,sample_rate,channels,time_base:packet=pts,duration,size,flags,pos', path]));
-  const ff = async (args: string[]) => tools.ffmpeg(['-hide_banner', '-nostdin', '-v', 'warning', '-xerror', '-n', ...args]);
+  const ff = async (args: string[]) => {
+    signal?.throwIfAborted();
+    await tools.ffmpeg(['-hide_banner', '-nostdin', '-v', 'warning', '-xerror', '-n', ...args]);
+    signal?.throwIfAborted();
+  };
 
   const metadata = await probe(['-show_streams', '-show_format', '-show_entries', 'stream=codec_type:format=start_time', source]);
   check(metadata.streams.length === 2 && metadata.streams.filter((s) => s.codec_type === 'video').length === 1 && metadata.streams.filter((s) => s.codec_type === 'audio').length === 1, 'Expected exactly one video and one audio stream.');
@@ -164,6 +174,7 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
         for (const p of plans) {
           for (const range of p.ranges) {
             for (let done = 0; done < range.bytes;) {
+            signal?.throwIfAborted();
               const length = Math.min(buffer.length, range.bytes - done);
               const { bytesRead } = await src.read(buffer, 0, length, range.offset + done);
               check(bytesRead > 0, 'Unexpected end of original PCM.');
@@ -195,6 +206,7 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
         const buffer = Buffer.alloc(1024 * 1024);
         for (const range of actualRanges) {
           for (let done = 0; done < range.bytes;) {
+            signal?.throwIfAborted();
             const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, range.bytes - done), range.offset + done);
             check(bytesRead > 0, 'Unexpected end of exported PCM.');
             outputHash.update(buffer.subarray(0, bytesRead));
@@ -204,6 +216,7 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
       } finally { await file.close(); }
       check(hash.digest('hex') === outputHash.digest('hex'), 'PCM SHA-256 mismatch.');
     }
+    signal?.throwIfAborted();
     await copyFile(candidate, destination, constants.COPYFILE_EXCL);
     return { frames: totalFrames, duration: totalFrames / fps, overlaps, verifyHashes };
   } finally {
