@@ -1060,15 +1060,23 @@ function App() {
   const willMerge = segmentsToExport.length > 1 && autoMerge;
 
   // Separate, opt-in export path for the OBS profile supported by the CFR/PCM engine.
-  const canExportCfr = filePath != null && outputDir != null
-    && filePath.toLowerCase().endsWith('.mov')
-    && !isEncoding && outputPlaybackRate === 1 && !segmentsToChaptersOnly
-    && !isRotationSet && !haveInvalidSegs && segmentsToExport.length > 0
-    && mainStreams.length === 2
-    && mainStreams.some((s) => s.codec_type === 'video' && s.codec_name === 'hevc')
-    && mainStreams.some((s) => s.codec_type === 'audio' && s.codec_name === 'pcm_s24le' && Number(s.sample_rate) === 48000 && s.channels === 2)
-    && copyFileStreams.filter((s) => s.streamIds.length > 0).length === 1
-    && copyFileStreams.some((s) => s.path === filePath && s.streamIds.length === 2);
+  const cfrSpanish = i18n.language.toLowerCase().startsWith('es');
+  const cfrUnavailableReasons: string[] = [];
+  function cfrRequire(condition: boolean, spanish: string, english: string) {
+    if (!condition) cfrUnavailableReasons.push(cfrSpanish ? spanish : english);
+  }
+  cfrRequire(filePath != null && outputDir != null, 'Abre un archivo y selecciona un directorio de salida.', 'Open a file and select an output directory.');
+  cfrRequire(filePath?.toLowerCase().endsWith('.mov') === true, 'El archivo original debe ser MOV.', 'The source file must be MOV.');
+  cfrRequire(!isEncoding, 'Desactiva Smart Cut y cualquier modo de recodificación.', 'Disable Smart Cut and any encoding mode.');
+  cfrRequire(outputPlaybackRate === 1, 'Establece la velocidad de exportación en 1x.', 'Set the export playback rate to 1x.');
+  cfrRequire(!segmentsToChaptersOnly, 'Desactiva el modo de exportación de segmentos como capítulos.', 'Disable segments-to-chapters-only export.');
+  cfrRequire(!isRotationSet, 'Restablece la rotación del vídeo.', 'Reset video rotation.');
+  cfrRequire(!haveInvalidSegs && segmentsToExport.length > 0, 'Selecciona al menos un segmento válido.', 'Select at least one valid segment.');
+  cfrRequire(mainStreams.length === 2, 'El original debe contener exactamente dos pistas. Detectadas: ' + mainStreams.length, 'The source must contain exactly two tracks. Detected: ' + mainStreams.length);
+  cfrRequire(mainStreams.some((s) => s.codec_type === 'video' && s.codec_name === 'hevc'), 'Se necesita una pista de vídeo HEVC.', 'A HEVC video track is required.');
+  cfrRequire(mainStreams.some((s) => s.codec_type === 'audio' && s.codec_name === 'pcm_s24le' && Number(s.sample_rate) === 48000 && s.channels === 2), 'Se necesita audio PCM s24le estéreo de 48 kHz.', 'Stereo PCM s24le audio at 48 kHz is required.');
+  cfrRequire(copyFileStreams.filter((s) => s.streamIds.length > 0).length === 1 && copyFileStreams.some((s) => s.path === filePath && s.streamIds.length === 2), 'Selecciona las dos pistas originales, sin pistas externas.', 'Select both original tracks, with no external tracks.');
+  const canExportCfr = cfrUnavailableReasons.length === 0;
 
   const onExportCfr = useCallback(async () => {
     if (!canExportCfr || filePath == null || outputDir == null || workingRef.current) return;
@@ -2840,7 +2848,7 @@ function App() {
 
                 {/* Dialogs */}
 
-                <ExportConfirm areWeCutting={areWeCutting} segmentsOrInverse={segmentsOrInverse} segmentsToExport={segmentsToExport} willMerge={willMerge} visible={exportConfirmOpen} onClosePress={closeExportConfirm} onExportConfirm={onExportConfirm} onExportCfr={canExportCfr ? onExportCfr : undefined} renderOutFmt={renderOutFmt} outputDir={outputDir} numStreamsTotal={numStreamsTotal} numStreamsToCopy={numStreamsToCopy} onShowStreamsSelectorClick={handleShowStreamsSelectorClick} outFormat={fileFormat} cutFileTemplate={cutFileTemplateOrDefault} cutMergedFileTemplate={cutMergedFileTemplateOrDefault} generateCutFileNames={generateCutFileNames} generateCutMergedFileNames={generateCutMergedFileNames} currentSegIndexSafe={currentSegIndexSafe} mainCopiedThumbnailStreams={mainCopiedThumbnailStreams} hvc1NeededStreams={hvc1NeededStreams} needSmartCut={needSmartCut} isEncoding={isEncoding} encBitrate={encBitrate} setEncBitrate={setEncBitrate} toggleSettings={toggleSettings} outputPlaybackRate={outputPlaybackRate} lossyMode={lossyMode} neighbouringKeyFrames={neighbouringKeyFrames} findNearestKeyFrameTime={findNearestKeyFrameTime} />
+                <ExportConfirm areWeCutting={areWeCutting} segmentsOrInverse={segmentsOrInverse} segmentsToExport={segmentsToExport} willMerge={willMerge} visible={exportConfirmOpen} onClosePress={closeExportConfirm} onExportConfirm={onExportConfirm} onExportCfr={canExportCfr ? onExportCfr : undefined} cfrUnavailableReasons={cfrUnavailableReasons} renderOutFmt={renderOutFmt} outputDir={outputDir} numStreamsTotal={numStreamsTotal} numStreamsToCopy={numStreamsToCopy} onShowStreamsSelectorClick={handleShowStreamsSelectorClick} outFormat={fileFormat} cutFileTemplate={cutFileTemplateOrDefault} cutMergedFileTemplate={cutMergedFileTemplateOrDefault} generateCutFileNames={generateCutFileNames} generateCutMergedFileNames={generateCutMergedFileNames} currentSegIndexSafe={currentSegIndexSafe} mainCopiedThumbnailStreams={mainCopiedThumbnailStreams} hvc1NeededStreams={hvc1NeededStreams} needSmartCut={needSmartCut} isEncoding={isEncoding} encBitrate={encBitrate} setEncBitrate={setEncBitrate} toggleSettings={toggleSettings} outputPlaybackRate={outputPlaybackRate} lossyMode={lossyMode} neighbouringKeyFrames={neighbouringKeyFrames} findNearestKeyFrameTime={findNearestKeyFrameTime} />
 
                 <Dialog.Root open={streamsSelectorShown} onOpenChange={setStreamsSelectorShown}>
                   <Dialog.Portal>
