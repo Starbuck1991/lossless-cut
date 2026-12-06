@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { copyFile, mkdtemp, open, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, open, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, extname, join, resolve } from 'node:path';
 
@@ -52,12 +52,18 @@ export function outwardBounds(keys: number[], times: number[], segment: Segment)
   return { start, end };
 }
 
-function checkCfr(video: Video, start: number, end: number) {
+export class CfrIncompatibleError extends Error {}
+
+function checkCfr(video: Video, start: number, end: number, source = false) {
+  const requireCfr = (condition: boolean, message: string) => {
+    if (!condition && source) throw new CfrIncompatibleError(message);
+    check(condition, message);
+  };
   const tolerance = Math.max(video.tick * 1.01, 0.000001);
   for (let i = start; i < end; i += 1) {
-    check(Math.abs(video.times[i]! - video.times[start]! - (i - start) / fps) <= tolerance && Math.abs(video.frames[i]!.duration * video.tick - 1 / fps) <= tolerance, 'Non-CFR video inside selected segment at frame ' + i);
+    requireCfr(Math.abs(video.times[i]! - video.times[start]! - (i - start) / fps) <= tolerance && Math.abs(video.frames[i]!.duration * video.tick - 1 / fps) <= tolerance, 'Non-CFR video inside selected segment at frame ' + i);
   }
-  check(Math.abs(video.times[end]! - video.times[start]! - (end - start) / fps) <= tolerance, 'Discontinuity at segment end.');
+  requireCfr(Math.abs(video.times[end]! - video.times[start]! - (end - start) / fps) <= tolerance, 'Discontinuity at segment end.');
 }
 
 function readAudio(result: Probe) {
@@ -125,7 +131,7 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
   keys.push(video.frames.length);
   const plans = segments.map((segment) => {
     const { start, end } = outwardBounds(keys, video.times, segment);
-    checkCfr(video, start, end);
+    checkCfr(video, start, end, true);
     const from = (video.origin + video.times[start]!) * sampleRate;
     const to = (video.origin + video.times[end]!) * sampleRate;
     const first = Math.round(from);
@@ -136,6 +142,7 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
   const overlaps = plans.some((p, i) => i > 0 && p.start < plans[i - 1]!.end);
   const bounds = [...new Set([0, video.frames.length, ...plans.flatMap((p) => [p.start, p.end])])].sort((a, b) => a - b);
   const totalFrames = plans.reduce((sum, p) => sum + p.end - p.start, 0);
+  await mkdir(dirname(destination), { recursive: true });
   const work = await mkdtemp(join(dirname(destination), '.llc-cfr-'));
   const partName = (i: number) => 'part' + String(i).padStart(5, '0') + '.mov';
   const pcmPath = join(work, 'audio.pcm');

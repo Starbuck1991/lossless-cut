@@ -4,7 +4,7 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execa } from 'execa';
-import { exportCfrPcm, outwardBounds } from '../src/main/cfrPcmExport.ts';
+import { CfrIncompatibleError, exportCfrPcm, outwardBounds } from '../src/main/cfrPcmExport.ts';
 
 const dir = await mkdtemp(join(tmpdir(), 'llc cfr test '));
 const binDir = resolve(process.argv[2] ?? 'ffmpeg/win32-x64/lib');
@@ -39,7 +39,13 @@ try {
   assert.equal(overlap.overlaps, true);
   assert.deepEqual(await frames(repeated), [...sourceFrames.slice(0, 60), ...sourceFrames.slice(0, 60)]);
   assert.deepEqual(await pcm(repeated), Buffer.concat([sourcePcm.subarray(0, bytesPerSecond), sourcePcm.subarray(0, bytesPerSecond)]));
-  console.log('CFR/PCM smoke tests passed: decoded frames, original PCM samples, overlaps and file size.');
+  // A nominally 60 fps file with a deliberately missing frame must be rejected before creating any output.
+  const vfrInput = join(dir, 'vfr.mov');
+  await ffmpeg(['-v', 'error', '-i', input, '-vf', "select='not(eq(n,15))'", '-fps_mode', 'vfr', '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'keyint=60:scenecut=0:open-gop=0:pools=1:frame-threads=1', '-tag:v', 'hvc1', '-c:a', 'copy', '-video_track_timescale', '60000', '-movie_timescale', '60000', vfrInput]);
+  const vfrOutput = join(dir, 'vfr-edited.mov');
+  await assert.rejects(exportCfrPcm({ input: vfrInput, output: vfrOutput, segments: [{ start: 0.1, end: 0.8 }], verifyHashes: true, tools }), CfrIncompatibleError);
+  await assert.rejects(stat(vfrOutput), { code: 'ENOENT' });
+  console.log('CFR/PCM smoke tests passed: decoded frames, original PCM samples, overlaps, file size and VFR rejection.');
 } finally {
   await rm(dir, { recursive: true, force: true });
 }

@@ -119,7 +119,6 @@ function ExportConfirm({
   visible,
   onClosePress,
   onExportConfirm,
-  onExportCfr,
   cfrUnavailableReasons,
   outFormat,
   renderOutFmt,
@@ -151,7 +150,6 @@ function ExportConfirm({
   visible: boolean,
   onClosePress: () => void,
   onExportConfirm: () => void,
-  onExportCfr?: (() => void) | undefined,
   cfrUnavailableReasons: string[],
   outFormat: string | undefined,
   renderOutFmt: (style: CSSProperties) => ReactNode,
@@ -179,7 +177,7 @@ function ExportConfirm({
 }) {
   const { t } = useTranslation();
 
-  const { keyframeCut, toggleKeyframeCut, preserveMovData, setPreserveMovData, preserveMetadata, setPreserveMetadata, preserveChapters, setPreserveChapters, movFastStart, setMovFastStart, avoidNegativeTs, setAvoidNegativeTs, autoDeleteMergedSegments, exportConfirmEnabled, toggleExportConfirmEnabled, segmentsToChapters, setSegmentsToChapters, preserveMetadataOnMerge, setPreserveMetadataOnMerge, enableSmartCut, setEnableSmartCut, effectiveExportMode, enableOverwriteOutput, setEnableOverwriteOutput, ffmpegExperimental, setFfmpegExperimental, cutFromAdjustmentFrames, setCutFromAdjustmentFrames, cutToAdjustmentFrames, setCutToAdjustmentFrames, setCutFileTemplate, setCutMergedFileTemplate, simpleMode, keyframesEnabled } = useUserSettings();
+  const { keyframeCut, toggleKeyframeCut, preserveCfr, setPreserveCfr, preserveMovData, setPreserveMovData, preserveMetadata, setPreserveMetadata, preserveChapters, setPreserveChapters, movFastStart, setMovFastStart, avoidNegativeTs, setAvoidNegativeTs, autoDeleteMergedSegments, exportConfirmEnabled, toggleExportConfirmEnabled, segmentsToChapters, setSegmentsToChapters, preserveMetadataOnMerge, setPreserveMetadataOnMerge, enableSmartCut, setEnableSmartCut, effectiveExportMode, enableOverwriteOutput, setEnableOverwriteOutput, ffmpegExperimental, setFfmpegExperimental, cutFromAdjustmentFrames, setCutFromAdjustmentFrames, cutToAdjustmentFrames, setCutToAdjustmentFrames, setCutFileTemplate, setCutMergedFileTemplate, simpleMode, keyframesEnabled } = useUserSettings();
 
   const [showAdvanced, setShowAdvanced] = useState(!simpleMode);
 
@@ -380,26 +378,6 @@ function ExportConfirm({
       <table className={styles['options']}>
         <tbody>
           {notices.generic.map((notice) => renderGenericNotice(notice))}
-          <tr>
-            <td colSpan={3} style={{ padding: '.6em 0' }}>
-              <button type="button" disabled={onExportCfr == null} onClick={onExportCfr} style={{ padding: '.5em 1em', cursor: onExportCfr == null ? 'not-allowed' : 'pointer' }}>
-                {i18n.language.toLowerCase().startsWith('es') ? 'Exportar CFR sin recodificar (experimental)' : 'Export CFR without re-encoding (experimental)'}
-              </button>
-              <div style={{ fontSize: '.85em', marginTop: '.4em' }}>
-                {i18n.language.toLowerCase().startsWith('es')
-                  ? 'MOV HEVC 60 FPS + PCM 24 bits/48 kHz. Amplía ambos extremos a fotogramas clave, une los segmentos seleccionados, verifica CFR y SHA-256. Genera un MOV independiente (-cfr.mov). No aplica las opciones de exportación normales.'
-                  : 'MOV HEVC 60 FPS + PCM 24-bit/48 kHz. Expands both boundaries to keyframes, merges selected segments, verifies CFR and SHA-256. Creates a separate MOV (-cfr.mov). Standard export options do not apply.'}
-              </div>
-              {cfrUnavailableReasons.length > 0 && (
-                <div style={{ marginTop: '.4em', color: 'var(--amber-11)', fontSize: '.85em' }}>
-                  <strong>{i18n.language.toLowerCase().startsWith('es') ? 'No disponible:' : 'Unavailable:'}</strong>
-                  <ul style={{ margin: '.2em 0' }}>
-                    {cfrUnavailableReasons.map((reason) => <li key={reason}>{reason}</li>)}
-                  </ul>
-                </div>
-              )}
-            </td>
-          </tr>
 
           {segmentsOrInverse.selected.length !== segmentsOrInverse.all.length && (
             <tr>
@@ -663,6 +641,22 @@ function ExportConfirm({
                 </>
               )}
 
+              <AnimatedTr>
+                <td>
+                  {i18n.language.toLowerCase().startsWith('es') ? 'Preservar CFR (si aplica)' : 'Preserve CFR (if applicable)'}
+                  {preserveCfr && renderNotice({ text: cfrUnavailableReasons.length > 0
+                    ? (i18n.language.toLowerCase().startsWith('es') ? 'Se utilizará el corte original. ' : 'Standard cutting will be used. ') + cfrUnavailableReasons.join(' ')
+                    : (i18n.language.toLowerCase().startsWith('es') ? 'Se comprobará el CFR de los segmentos al exportar.' : 'CFR of selected segments will be checked on export.') })}
+                </td>
+                <td>
+                  <Switch checked={preserveCfr} onCheckedChange={setPreserveCfr} />
+                </td>
+                <td>
+                  <HelpIcon onClick={() => showHelpText({ text: i18n.language.toLowerCase().startsWith('es')
+                    ? 'Conserva CFR de 60 FPS sin recodificar en MOV HEVC con PCM estéreo de 24 bits/48 kHz. Amplía ambos extremos a fotogramas clave y verifica SHA-256. Si no es compatible, utiliza el corte original. Si falla la verificación de la exportación CFR, se detiene.'
+                    : 'Preserves 60 FPS CFR without re-encoding in MOV HEVC with stereo 24-bit/48 kHz PCM. Expands both boundaries to keyframes and verifies SHA-256. Incompatible inputs use standard cutting. CFR output verification failures stop the export.' })} />
+                </td>
+              </AnimatedTr>
 
               {isEncoding && (
                 <AnimatedTr>

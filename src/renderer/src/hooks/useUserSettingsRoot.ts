@@ -67,6 +67,8 @@ export default function useUserSettingsRoot() {
   useEffect(() => safeSetConfig({ enableCustomOutDir }), [enableCustomOutDir]);
   const [keyframeCut, setKeyframeCut] = useState(safeGetConfigInitial('keyframeCut'));
   useEffect(() => safeSetConfig({ keyframeCut }), [keyframeCut]);
+  const [preserveCfr, setPreserveCfr] = useState(safeGetConfigInitial('preserveCfr'));
+  useEffect(() => safeSetConfig({ preserveCfr }), [preserveCfr]);
   const [preserveMetadata, setPreserveMetadata] = useState(safeGetConfigInitial('preserveMetadata'));
   useEffect(() => safeSetConfig({ preserveMetadata }), [preserveMetadata]);
   const [preserveMetadataOnMerge, setPreserveMetadataOnMerge] = useState(safeGetConfigInitial('preserveMetadataOnMerge'));
@@ -262,6 +264,7 @@ export default function useUserSettingsRoot() {
     recentCustomOutDirs,
     enableCustomOutDir,
     keyframeCut,
+    preserveCfr,
     preserveMetadata,
     preserveMetadataOnMerge,
     preserveMovData,
@@ -344,6 +347,7 @@ export default function useUserSettingsRoot() {
     setCustomOutDir,
     setRecentCustomOutDirs,
     setKeyframeCut,
+    setPreserveCfr,
     setPreserveMetadata,
     setPreserveMetadataOnMerge,
     setPreserveMovData,

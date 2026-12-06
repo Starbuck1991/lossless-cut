@@ -193,7 +193,7 @@ function App() {
   const [selectedBatchFiles, setSelectedBatchFiles] = useState<string[]>([]);
 
   const allUserSettings = useUserSettingsRoot();
-  const { captureFormat, keyframeCut, preserveMetadata, preserveMetadataOnMerge, preserveMovData, preserveChapters, movFastStart, avoidNegativeTs, autoMerge, timecodeFormat, invertCutSegments, autoExportExtraStreams, askBeforeClose, enableImportChapters, enableAskForFileOpenAction, playbackVolume, autoSaveProjectFile, wheelSensitivity, waveformHeight, invertTimelineScroll, language, ffmpegExperimental, hideNotifications, hideOsNotifications, autoLoadTimecode, autoDeleteMergedSegments, exportConfirmEnabled, segmentsToChapters, simpleMode, cutFileTemplate, cutMergedFileTemplate, mergedFileTemplate, keyboardSeekAccFactor, keyboardNormalSeekSpeed, keyboardSeekSpeed2, keyboardSeekSpeed3, treatInputFileModifiedTimeAsStart, treatOutputFileModifiedTimeAsStart, outFormatLocked, safeOutputFileName, enableAutoHtml5ify, segmentsToChaptersOnly, keyBindings, enableSmartCut, customFfPath, storeProjectInWorkingDir, enableOverwriteOutput, mouseWheelZoomModifierKey, mouseWheelFrameSeekModifierKey, mouseWheelKeyframeSeekModifierKey, captureFrameMethod, captureFrameQuality, captureFrameFileNameFormat, enableNativeHevc, cleanupChoices, preferStrongColors, outputFileNameMinZeroPadding, cutFromAdjustmentFrames, cutToAdjustmentFrames, waveformMode: waveformModePreference, thumbnailsEnabled, keyframesEnabled, reducedMotion, ffmpegHwaccel, videoFit } = allUserSettings.settings;
+  const { captureFormat, keyframeCut, preserveCfr, preserveMetadata, preserveMetadataOnMerge, preserveMovData, preserveChapters, movFastStart, avoidNegativeTs, autoMerge, timecodeFormat, invertCutSegments, autoExportExtraStreams, askBeforeClose, enableImportChapters, enableAskForFileOpenAction, playbackVolume, autoSaveProjectFile, wheelSensitivity, waveformHeight, invertTimelineScroll, language, ffmpegExperimental, hideNotifications, hideOsNotifications, autoLoadTimecode, autoDeleteMergedSegments, exportConfirmEnabled, segmentsToChapters, simpleMode, cutFileTemplate, cutMergedFileTemplate, mergedFileTemplate, keyboardSeekAccFactor, keyboardNormalSeekSpeed, keyboardSeekSpeed2, keyboardSeekSpeed3, treatInputFileModifiedTimeAsStart, treatOutputFileModifiedTimeAsStart, outFormatLocked, safeOutputFileName, enableAutoHtml5ify, segmentsToChaptersOnly, keyBindings, enableSmartCut, customFfPath, storeProjectInWorkingDir, enableOverwriteOutput, mouseWheelZoomModifierKey, mouseWheelFrameSeekModifierKey, mouseWheelKeyframeSeekModifierKey, captureFrameMethod, captureFrameQuality, captureFrameFileNameFormat, enableNativeHevc, cleanupChoices, preferStrongColors, outputFileNameMinZeroPadding, cutFromAdjustmentFrames, cutToAdjustmentFrames, waveformMode: waveformModePreference, thumbnailsEnabled, keyframesEnabled, reducedMotion, ffmpegHwaccel, videoFit } = allUserSettings.settings;
   const { setCaptureFormat, setCustomOutDir, setKeyframeCut, setPlaybackVolume, setExportConfirmEnabled, setSimpleMode, setOutFormatLocked, setSafeOutputFileName, setKeyBindings, resetKeyBindings, setStoreProjectInWorkingDir, setCleanupChoices, darkMode, toggleDarkMode, setWaveformMode, setThumbnailsEnabled, setKeyframesEnabled, prefersReducedMotion, customOutDir } = allUserSettings;
 
   const [showAdvancedSettings, setShowAdvancedSettings] = useState(!simpleMode);
@@ -1059,7 +1059,7 @@ function App() {
 
   const willMerge = segmentsToExport.length > 1 && autoMerge;
 
-  // Separate, opt-in export path for the OBS profile supported by the CFR/PCM engine.
+  // Opt-in CFR path, selected automatically by the normal export action.
   const cfrSpanish = i18n.language.toLowerCase().startsWith('es');
   const cfrUnavailableReasons: string[] = [];
   function cfrRequire(condition: boolean, spanish: string, english: string) {
@@ -1076,11 +1076,18 @@ function App() {
   cfrRequire(mainStreams.some((s) => s.codec_type === 'video' && s.codec_name === 'hevc'), 'Se necesita una pista de vídeo HEVC.', 'A HEVC video track is required.');
   cfrRequire(mainStreams.some((s) => s.codec_type === 'audio' && s.codec_name === 'pcm_s24le' && Number(s.sample_rate) === 48000 && s.channels === 2), 'Se necesita audio PCM s24le estéreo de 48 kHz.', 'Stereo PCM s24le audio at 48 kHz is required.');
   cfrRequire(copyFileStreams.filter((s) => s.streamIds.length > 0).length === 1 && copyFileStreams.some((s) => s.path === filePath && s.streamIds.length === 2), 'Selecciona las dos pistas originales, sin pistas externas.', 'Select both original tracks, with no external tracks.');
+  cfrRequire(keyframeCut, 'Activa el corte por fotogramas clave.', 'Enable keyframe cut mode.');
+  cfrRequire(fileFormat === 'mov', 'Selecciona MOV como formato de salida.', 'Select MOV as the output format.');
+  cfrRequire(segmentsToExport.length === 1 || (willMerge && autoDeleteMergedSegments), 'Para varios segmentos, selecciona unir segmentos y eliminar los archivos intermedios.', 'For multiple segments, select merge and delete intermediate files.');
+  cfrRequire(!segmentsToChapters && !((mainFileChapters?.length ?? 0) > 0 && preserveChapters), 'La exportación de capítulos no es compatible con este método.', 'Chapter export is not supported by this method.');
+  cfrRequire(!preserveMovData && !preserveMetadataOnMerge && paramsByFile.size === 0, 'Las modificaciones de metadatos o pistas no son compatibles con este método.', 'Custom metadata or track changes are not supported by this method.');
+  cfrRequire(mainStreams.some((s) => s.codec_type === 'video' && s.r_frame_rate === '60/1'), 'La frecuencia nominal debe ser de 60 FPS.', 'The nominal frame rate must be 60 FPS.');
+  const cfrUnavailableReason = cfrUnavailableReasons.join(' ');
   const canExportCfr = cfrUnavailableReasons.length === 0;
 
   const onExportCfr = useCallback(async () => {
-    if (!canExportCfr || filePath == null || outputDir == null || workingRef.current) return;
-    const output = getOutPath({ customOutDir, filePath, fileName: parsePath(filePath).name + '-cfr.mov' });
+    if (!canExportCfr || filePath == null || outputDir == null || workingRef.current) return { handled: false };
+    setStreamsSelectorShown(false);
     const spanish = i18n.language.toLowerCase().startsWith('es');
     const controller = new AbortController();
     const cancel = () => { void mainApi.cancelCfrPcmExport().catch(console.error); };
@@ -1090,14 +1097,25 @@ function App() {
     setProgress(undefined);
     emitEvent({ eventName: 'export-start', path: filePath });
     try {
+      const generated = willMerge
+        ? await generateCutMergedFileNames(cutMergedFileTemplateOrDefault)
+        : await generateCutFileNames(cutFileTemplateOrDefault);
+      const fileName = generated.fileNames[0];
+      invariant(fileName != null);
+      const output = getOutPath({ customOutDir, filePath, fileName });
+      if (!output.toLowerCase().endsWith('.mov')) throw new UserFacingError(spanish ? 'La extensión del archivo de salida debe ser MOV.' : 'The output file extension must be MOV.');
       const result = await mainApi.exportCfrPcm({
         input: filePath,
         output,
         segments: segmentsToExport.map(({ start, end }) => ({ start, end })),
       });
+      if (result.status === 'incompatible') {
+        return { handled: false, reason: spanish ? 'No se aplicó Preservar CFR: los intervalos seleccionados no son CFR de 60 FPS. Se utilizó el corte original.' : 'Preserve CFR was not applied: selected intervals are not 60 FPS CFR. Standard cutting was used.' };
+      }
       const warnings = result.overlaps
         ? [spanish ? 'Los cortes ampliados se solapan: puede repetirse contenido.' : 'Expanded cuts overlap: content may repeat.']
         : [];
+      if (generated.problems.error != null) warnings.push(generated.problems.error);
       const notices = [spanish
         ? 'CFR de 60 FPS y audio PCM verificados. Los SHA-256 de los paquetes de video y de las muestras de audio coinciden con el original.'
         : 'Verified 60 FPS CFR and PCM audio. Video packet and audio sample SHA-256 hashes match the source.'];
@@ -1108,20 +1126,31 @@ function App() {
       setExportCount((c) => c + 1);
       setCurrentFileExportCount((c) => c + 1);
       emitEvent({ eventName: 'export-complete', paths: [output] });
+      return { handled: true };
     } catch (err) {
       emitEvent({ eventName: 'export-complete' });
       if (!controller.signal.aborted) {
         console.error(err);
         errorToast(err instanceof Error ? err.message : String(err));
       }
+      return { handled: true };
     } finally {
       controller.signal.removeEventListener('abort', cancel);
       setWorking(undefined);
       setProgress(undefined);
     }
-  }, [canExportCfr, filePath, outputDir, customOutDir, workingRef, setWorking, segmentsToExport, hideAllNotifications, showOsNotification, openCutFinishedDialog]);
+  }, [canExportCfr, filePath, outputDir, customOutDir, workingRef, setWorking, segmentsToExport, hideAllNotifications, showOsNotification, openCutFinishedDialog, willMerge, generateCutMergedFileNames, cutMergedFileTemplateOrDefault, generateCutFileNames, cutFileTemplateOrDefault]);
 
   const onExportConfirm = useCallback(async () => {
+    if (workingRef.current) return;
+    let cfrFallbackReason: string | undefined;
+    if (preserveCfr && canExportCfr) {
+      const result = await onExportCfr();
+      if (result.handled) return;
+      cfrFallbackReason = result.reason;
+    } else if (preserveCfr) {
+      cfrFallbackReason = (cfrSpanish ? 'No se aplicó Preservar CFR. Se utilizó el corte original. ' : 'Preserve CFR was not applied. Standard cutting was used. ') + cfrUnavailableReason;
+    }
     invariant(filePath != null && outputDir != null);
     emitEvent({ eventName: 'export-start', path: filePath });
 
@@ -1158,6 +1187,7 @@ function App() {
 
       const notices = new Set<string>();
       const warnings = new Set<string>();
+      if (cfrFallbackReason != null) notices.add(cfrFallbackReason);
 
       let cutFileNames: string[];
       // When deleting merged segments, use the default template so that we e.g. don't risk creating a folder structure
@@ -1322,7 +1352,7 @@ function App() {
       setWorking(undefined);
       setProgress(undefined);
     }
-  }, [filePath, numStreamsToCopy, haveInvalidSegs, workingRef, setWorking, segmentsToChaptersOnly, cutFileTemplateOrDefault, generateCutFileNames, cutMultiple, outputDir, customOutDir, fileFormat, fileDuration, isRotationSet, effectiveRotation, copyFileStreams, allFilesMeta, keyframeCut, segmentsToExport, shortestFlag, ffmpegExperimental, preserveMetadata, preserveMetadataOnMerge, preserveMovData, preserveChapters, movFastStart, avoidNegativeTs, paramsByFile, detectedFps, willMerge, enableOverwriteOutput, exportConfirmEnabled, mainFileFormat, mainStreams, exportExtraStreams, areWeCutting, simpleMode, prefersReducedMotion, cleanupChoices, hideAllNotifications, segmentsOrInverse.selected, t, cutMergedFileTemplateOrDefault, segmentsToChapters, invertCutSegments, generateCutMergedFileNames, concatCutSegments, autoDeleteMergedSegments, tryDeleteFiles, nonCopiedExtraStreams, extractStreams, askForCleanupChoices, cleanupFiles, showOsNotification, openCutFinishedDialog, handleExportFailed]);
+  }, [preserveCfr, canExportCfr, onExportCfr, cfrSpanish, cfrUnavailableReason, filePath, numStreamsToCopy, haveInvalidSegs, workingRef, setWorking, segmentsToChaptersOnly, cutFileTemplateOrDefault, generateCutFileNames, cutMultiple, outputDir, customOutDir, fileFormat, fileDuration, isRotationSet, effectiveRotation, copyFileStreams, allFilesMeta, keyframeCut, segmentsToExport, shortestFlag, ffmpegExperimental, preserveMetadata, preserveMetadataOnMerge, preserveMovData, preserveChapters, movFastStart, avoidNegativeTs, paramsByFile, detectedFps, willMerge, enableOverwriteOutput, exportConfirmEnabled, mainFileFormat, mainStreams, exportExtraStreams, areWeCutting, simpleMode, prefersReducedMotion, cleanupChoices, hideAllNotifications, segmentsOrInverse.selected, t, cutMergedFileTemplateOrDefault, segmentsToChapters, invertCutSegments, generateCutMergedFileNames, concatCutSegments, autoDeleteMergedSegments, tryDeleteFiles, nonCopiedExtraStreams, extractStreams, askForCleanupChoices, cleanupFiles, showOsNotification, openCutFinishedDialog, handleExportFailed]);
 
   const onExportPress = useCallback(async () => {
     if (!filePath) return;
@@ -2848,7 +2878,7 @@ function App() {
 
                 {/* Dialogs */}
 
-                <ExportConfirm areWeCutting={areWeCutting} segmentsOrInverse={segmentsOrInverse} segmentsToExport={segmentsToExport} willMerge={willMerge} visible={exportConfirmOpen} onClosePress={closeExportConfirm} onExportConfirm={onExportConfirm} onExportCfr={canExportCfr ? onExportCfr : undefined} cfrUnavailableReasons={cfrUnavailableReasons} renderOutFmt={renderOutFmt} outputDir={outputDir} numStreamsTotal={numStreamsTotal} numStreamsToCopy={numStreamsToCopy} onShowStreamsSelectorClick={handleShowStreamsSelectorClick} outFormat={fileFormat} cutFileTemplate={cutFileTemplateOrDefault} cutMergedFileTemplate={cutMergedFileTemplateOrDefault} generateCutFileNames={generateCutFileNames} generateCutMergedFileNames={generateCutMergedFileNames} currentSegIndexSafe={currentSegIndexSafe} mainCopiedThumbnailStreams={mainCopiedThumbnailStreams} hvc1NeededStreams={hvc1NeededStreams} needSmartCut={needSmartCut} isEncoding={isEncoding} encBitrate={encBitrate} setEncBitrate={setEncBitrate} toggleSettings={toggleSettings} outputPlaybackRate={outputPlaybackRate} lossyMode={lossyMode} neighbouringKeyFrames={neighbouringKeyFrames} findNearestKeyFrameTime={findNearestKeyFrameTime} />
+                <ExportConfirm areWeCutting={areWeCutting} segmentsOrInverse={segmentsOrInverse} segmentsToExport={segmentsToExport} willMerge={willMerge} visible={exportConfirmOpen} onClosePress={closeExportConfirm} onExportConfirm={onExportConfirm} cfrUnavailableReasons={cfrUnavailableReasons} renderOutFmt={renderOutFmt} outputDir={outputDir} numStreamsTotal={numStreamsTotal} numStreamsToCopy={numStreamsToCopy} onShowStreamsSelectorClick={handleShowStreamsSelectorClick} outFormat={fileFormat} cutFileTemplate={cutFileTemplateOrDefault} cutMergedFileTemplate={cutMergedFileTemplateOrDefault} generateCutFileNames={generateCutFileNames} generateCutMergedFileNames={generateCutMergedFileNames} currentSegIndexSafe={currentSegIndexSafe} mainCopiedThumbnailStreams={mainCopiedThumbnailStreams} hvc1NeededStreams={hvc1NeededStreams} needSmartCut={needSmartCut} isEncoding={isEncoding} encBitrate={encBitrate} setEncBitrate={setEncBitrate} toggleSettings={toggleSettings} outputPlaybackRate={outputPlaybackRate} lossyMode={lossyMode} neighbouringKeyFrames={neighbouringKeyFrames} findNearestKeyFrameTime={findNearestKeyFrameTime} />
 
                 <Dialog.Root open={streamsSelectorShown} onOpenChange={setStreamsSelectorShown}>
                   <Dialog.Portal>

@@ -54,6 +54,7 @@ export const configSchema = z.object({
   enableCustomOutDir: z.boolean(),
   recentCustomOutDirs: z.string().array(),
   keyframeCut: z.boolean(),
+  preserveCfr: z.boolean(),
   autoMerge: z.boolean(),
   autoDeleteMergedSegments: z.boolean(),
   segmentsToChaptersOnly: z.boolean(),

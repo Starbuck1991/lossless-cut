@@ -41,7 +41,7 @@ import type { ApiActionRequest, Config } from '../common/types.js';
 import * as ffmpeg from './ffmpeg.js';
 import * as compatPlayer from './compatPlayer.js';
 import { downloadMediaUrl } from './ffmpeg.js';
-import { exportCfrPcm } from './cfrPcmExport.js';
+import { CfrIncompatibleError, exportCfrPcm } from './cfrPcmExport.js';
 import { hasDisabledNetworking, setDisableNetworking } from './networking.js';
 
 
@@ -478,7 +478,7 @@ async function exportCfrPcmFromRenderer(options: { input: string, output: string
   const controller = new AbortController();
   cfrExportController = controller;
   try {
-    return await exportCfrPcm({
+    const result = await exportCfrPcm({
       ...options,
       verifyHashes: true,
       signal: controller.signal,
@@ -487,6 +487,10 @@ async function exportCfrPcmFromRenderer(options: { input: string, output: string
         ffmpeg: (args) => ffmpeg.runFfmpeg(args),
       },
     });
+    return { status: 'exported' as const, ...result };
+  } catch (error) {
+    if (error instanceof CfrIncompatibleError) return { status: 'incompatible' as const, reason: error.message };
+    throw error;
   } finally {
     cfrExportController = undefined;
   }
