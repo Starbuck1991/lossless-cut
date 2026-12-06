@@ -1,0 +1,7 @@
+# Experimental lossless CFR export
+
+This branch adds an independent export button to the existing export confirmation dialog. For the initial version, the input must be a MOV with one HEVC video track at 60 fps and one stereo pcm_s24le track at 48 kHz. Select both tracks, disable Smart Cut/lossy mode and use playback rate 1. The button produces a new MOV in the selected output directory, named `<source>-cfr.mov`. It will not overwrite existing output. All selected segments are merged, with the start rounded to the previous (or equal) keyframe and the end rounded to the next (or equal) keyframe.
+
+Video packets are copied without re-encoding; PCM samples are copied directly from the source file. Each segment and the final output are checked for CFR and exact audio/video duration. SHA-256 verification is enabled in the UI for this experimental build. Overlapping expanded segments may repeat content and trigger a warning. A failed verification produces no published output. Standard export options, metadata customization, chapters and extra tracks do not apply to this independent path.
+
+The original LosslessCut export is unchanged. The experimental mode does not implement edit lists or non-keyframe end cuts. The workflow builds an unsigned portable Windows x64 ZIP only after the TypeScript check and synthetic end-to-end verification succeed. Real OBS recordings and DaVinci Resolve compatibility still require local testing.
