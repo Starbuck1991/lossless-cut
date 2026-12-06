@@ -17,6 +17,7 @@ import { Theme } from '@radix-ui/themes';
 
 import useTimelineScroll from './hooks/useTimelineScroll';
 import useUserSettingsRoot from './hooks/useUserSettingsRoot';
+import { getCfrExportMode } from '../../common/cfrExportMode.js';
 import useFfmpegOperations, { maybeMkDeepOutDir, OutputNotWritableError } from './hooks/useFfmpegOperations';
 import useKeyframes from './hooks/useKeyframes';
 import useWaveform from './hooks/useWaveform';
@@ -1061,29 +1062,32 @@ function App() {
 
   // Opt-in CFR path, selected automatically by the normal export action.
   const cfrSpanish = i18n.language.toLowerCase().startsWith('es');
-  const cfrUnavailableReasons: string[] = [];
-  function cfrRequire(condition: boolean, spanish: string, english: string) {
-    if (!condition) cfrUnavailableReasons.push(cfrSpanish ? spanish : english);
+  const cfrSourceReasons: string[] = [];
+  const cfrOptionReasons: string[] = [];
+  function cfrRequire(reasons: string[], condition: boolean, spanish: string, english: string) {
+    if (!condition) reasons.push(cfrSpanish ? spanish : english);
   }
-  cfrRequire(filePath != null && outputDir != null, 'Abre un archivo y selecciona un directorio de salida.', 'Open a file and select an output directory.');
-  cfrRequire(filePath?.toLowerCase().endsWith('.mov') === true, 'El archivo original debe ser MOV.', 'The source file must be MOV.');
-  cfrRequire(!isEncoding, 'Desactiva Smart Cut y cualquier modo de recodificación.', 'Disable Smart Cut and any encoding mode.');
-  cfrRequire(outputPlaybackRate === 1, 'Establece la velocidad de exportación en 1x.', 'Set the export playback rate to 1x.');
-  cfrRequire(!segmentsToChaptersOnly, 'Desactiva el modo de exportación de segmentos como capítulos.', 'Disable segments-to-chapters-only export.');
-  cfrRequire(!isRotationSet, 'Restablece la rotación del vídeo.', 'Reset video rotation.');
-  cfrRequire(!haveInvalidSegs && segmentsToExport.length > 0, 'Selecciona al menos un segmento válido.', 'Select at least one valid segment.');
-  cfrRequire(mainStreams.length === 2, 'El original debe contener exactamente dos pistas. Detectadas: ' + mainStreams.length, 'The source must contain exactly two tracks. Detected: ' + mainStreams.length);
-  cfrRequire(mainStreams.some((s) => s.codec_type === 'video' && s.codec_name === 'hevc'), 'Se necesita una pista de vídeo HEVC.', 'A HEVC video track is required.');
-  cfrRequire(mainStreams.some((s) => s.codec_type === 'audio' && s.codec_name === 'pcm_s24le' && Number(s.sample_rate) === 48000 && s.channels === 2), 'Se necesita audio PCM s24le estéreo de 48 kHz.', 'Stereo PCM s24le audio at 48 kHz is required.');
-  cfrRequire(copyFileStreams.filter((s) => s.streamIds.length > 0).length === 1 && copyFileStreams.some((s) => s.path === filePath && s.streamIds.length === 2), 'Selecciona las dos pistas originales, sin pistas externas.', 'Select both original tracks, with no external tracks.');
-  cfrRequire(keyframeCut, 'Activa el corte por fotogramas clave.', 'Enable keyframe cut mode.');
-  cfrRequire(fileFormat === 'mov', 'Selecciona MOV como formato de salida.', 'Select MOV as the output format.');
-  cfrRequire(segmentsToExport.length === 1 || (willMerge && autoDeleteMergedSegments), 'Para varios segmentos, selecciona unir segmentos y eliminar los archivos intermedios.', 'For multiple segments, select merge and delete intermediate files.');
-  cfrRequire(!segmentsToChapters && !((mainFileChapters?.length ?? 0) > 0 && preserveChapters), 'La exportación de capítulos no es compatible con este método.', 'Chapter export is not supported by this method.');
-  cfrRequire(!preserveMovData && !preserveMetadataOnMerge && paramsByFile.size === 0, 'Las modificaciones de metadatos o pistas no son compatibles con este método.', 'Custom metadata or track changes are not supported by this method.');
-  cfrRequire(mainStreams.some((s) => s.codec_type === 'video' && s.r_frame_rate === '60/1'), 'La frecuencia nominal debe ser de 60 FPS.', 'The nominal frame rate must be 60 FPS.');
-  const cfrUnavailableReason = cfrUnavailableReasons.join(' ');
-  const canExportCfr = cfrUnavailableReasons.length === 0;
+  cfrRequire(cfrSourceReasons, filePath?.toLowerCase().endsWith('.mov') === true, 'El archivo original debe ser MOV.', 'The source file must be MOV.');
+  cfrRequire(cfrSourceReasons, mainStreams.length === 2, 'El original debe contener exactamente dos pistas. Detectadas: ' + mainStreams.length, 'The source must contain exactly two tracks. Detected: ' + mainStreams.length);
+  cfrRequire(cfrSourceReasons, mainStreams.some((s) => s.codec_type === 'video' && s.codec_name === 'hevc'), 'Se necesita una pista de vídeo HEVC.', 'A HEVC video track is required.');
+  cfrRequire(cfrSourceReasons, mainStreams.some((s) => s.codec_type === 'audio' && s.codec_name === 'pcm_s24le' && Number(s.sample_rate) === 48000 && s.channels === 2), 'Se necesita audio PCM s24le estéreo de 48 kHz.', 'Stereo PCM s24le audio at 48 kHz is required.');
+  // Do not infer CFR from r_frame_rate or avg_frame_rate: packet timestamps
+  // inside the retained intervals are authoritative, even if discarded material is VFR.
+  cfrRequire(cfrOptionReasons, filePath != null && outputDir != null, 'Abre un archivo y selecciona un directorio de salida.', 'Open a file and select an output directory.');
+  cfrRequire(cfrOptionReasons, !isEncoding, 'Desactiva Smart Cut y cualquier modo de recodificación.', 'Disable Smart Cut and any encoding mode.');
+  cfrRequire(cfrOptionReasons, outputPlaybackRate === 1, 'Establece la velocidad de exportación en 1x.', 'Set the export playback rate to 1x.');
+  cfrRequire(cfrOptionReasons, !segmentsToChaptersOnly, 'Desactiva el modo de exportación de segmentos como capítulos.', 'Disable segments-to-chapters-only export.');
+  cfrRequire(cfrOptionReasons, !isRotationSet, 'Restablece la rotación del vídeo.', 'Reset video rotation.');
+  cfrRequire(cfrOptionReasons, !haveInvalidSegs && segmentsToExport.length > 0, 'Selecciona al menos un segmento válido.', 'Select at least one valid segment.');
+  cfrRequire(cfrOptionReasons, copyFileStreams.filter((s) => s.streamIds.length > 0).length === 1 && copyFileStreams.some((s) => s.path === filePath && s.streamIds.length === 2), 'Selecciona las dos pistas originales, sin pistas externas.', 'Select both original tracks, with no external tracks.');
+  cfrRequire(cfrOptionReasons, fileFormat === 'mov', 'Selecciona MOV como formato de salida.', 'Select MOV as the output format.');
+  cfrRequire(cfrOptionReasons, segmentsToExport.length === 1 || (willMerge && autoDeleteMergedSegments), 'Para varios segmentos, selecciona unir segmentos y eliminar los archivos intermedios.', 'For multiple segments, select merge and delete intermediate files.');
+  cfrRequire(cfrOptionReasons, !segmentsToChapters && !((mainFileChapters?.length ?? 0) > 0 && preserveChapters), 'La exportación de capítulos no es compatible con este método.', 'Chapter export is not supported by this method.');
+  cfrRequire(cfrOptionReasons, paramsByFile.size === 0, 'Las modificaciones personalizadas de pistas no son compatibles con este método.', 'Custom track changes are not supported by this method.');
+  const cfrSourceReason = cfrSourceReasons.join(' ');
+  const cfrOptionReason = cfrOptionReasons.join(' ');
+  const cfrMode = getCfrExportMode(preserveCfr, cfrSourceReasons.length === 0, cfrOptionReasons.length === 0);
+  const canExportCfr = cfrMode === 'cfr';
 
   const onExportCfr = useCallback(async () => {
     if (!canExportCfr || filePath == null || outputDir == null || workingRef.current) return { handled: false };
@@ -1110,12 +1114,13 @@ function App() {
         segments: segmentsToExport.map(({ start, end }) => ({ start, end })),
       });
       if (result.status === 'incompatible') {
-        return { handled: false, reason: spanish ? 'No se aplicó Preservar CFR: los intervalos seleccionados no son CFR de 60 FPS. Se utilizó el corte original.' : 'Preserve CFR was not applied: selected intervals are not 60 FPS CFR. Standard cutting was used.' };
+        return { handled: false, reason: (spanish ? 'No se aplicó Preservar CFR: los intervalos seleccionados no son CFR de 60 FPS. ' : 'Preserve CFR was not applied: selected intervals are not 60 FPS CFR. ') + result.reason };
       }
       const warnings = result.overlaps
         ? [spanish ? 'Los cortes ampliados se solapan: puede repetirse contenido.' : 'Expanded cuts overlap: content may repeat.']
         : [];
       if (generated.problems.error != null) warnings.push(generated.problems.error);
+      if (preserveMovData || preserveMetadataOnMerge) warnings.push(spanish ? 'La exportación CFR no aplica las opciones adicionales de conservación de metadatos MOV.' : 'CFR export does not apply the additional MOV metadata preservation settings.');
       const notices = [spanish
         ? 'CFR de 60 FPS y audio PCM verificados. Los SHA-256 de los paquetes de video y de las muestras de audio coinciden con el original.'
         : 'Verified 60 FPS CFR and PCM audio. Video packet and audio sample SHA-256 hashes match the source.'];
@@ -1139,17 +1144,27 @@ function App() {
       setWorking(undefined);
       setProgress(undefined);
     }
-  }, [canExportCfr, filePath, outputDir, customOutDir, workingRef, setWorking, segmentsToExport, hideAllNotifications, showOsNotification, openCutFinishedDialog, willMerge, generateCutMergedFileNames, cutMergedFileTemplateOrDefault, generateCutFileNames, cutFileTemplateOrDefault]);
+  }, [canExportCfr, filePath, outputDir, customOutDir, workingRef, setWorking, segmentsToExport, hideAllNotifications, showOsNotification, openCutFinishedDialog, willMerge, generateCutMergedFileNames, cutMergedFileTemplateOrDefault, generateCutFileNames, cutFileTemplateOrDefault, preserveMovData, preserveMetadataOnMerge]);
 
   const onExportConfirm = useCallback(async () => {
     if (workingRef.current) return;
     let cfrFallbackReason: string | undefined;
-    if (preserveCfr && canExportCfr) {
+    if (cfrMode === 'blocked') {
+      errorToast((cfrSpanish ? 'Preservar CFR: exportación detenida. ' : 'Preserve CFR: export stopped. ') + cfrOptionReason);
+      return;
+    }
+    if (cfrMode === 'cfr') {
       const result = await onExportCfr();
       if (result.handled) return;
       cfrFallbackReason = result.reason;
-    } else if (preserveCfr) {
-      cfrFallbackReason = (cfrSpanish ? 'No se aplicó Preservar CFR. Se utilizó el corte original. ' : 'Preserve CFR was not applied. Standard cutting was used. ') + cfrUnavailableReason;
+    } else if (cfrMode === 'unsupported') {
+      cfrFallbackReason = (cfrSpanish ? 'No se aplicó Preservar CFR. ' : 'Preserve CFR was not applied. ') + cfrSourceReason;
+    }
+    if (cfrFallbackReason != null) {
+      const message = cfrFallbackReason + (cfrSpanish ? ' Se utilizará el corte original de LosslessCut.' : ' Standard LosslessCut cutting will be used.');
+      cfrFallbackReason = message;
+      console.warn(message);
+      void getSwal().toast.fire({ icon: 'warning', text: message, timer: 12000 });
     }
     invariant(filePath != null && outputDir != null);
     emitEvent({ eventName: 'export-start', path: filePath });
@@ -1352,7 +1367,7 @@ function App() {
       setWorking(undefined);
       setProgress(undefined);
     }
-  }, [preserveCfr, canExportCfr, onExportCfr, cfrSpanish, cfrUnavailableReason, filePath, numStreamsToCopy, haveInvalidSegs, workingRef, setWorking, segmentsToChaptersOnly, cutFileTemplateOrDefault, generateCutFileNames, cutMultiple, outputDir, customOutDir, fileFormat, fileDuration, isRotationSet, effectiveRotation, copyFileStreams, allFilesMeta, keyframeCut, segmentsToExport, shortestFlag, ffmpegExperimental, preserveMetadata, preserveMetadataOnMerge, preserveMovData, preserveChapters, movFastStart, avoidNegativeTs, paramsByFile, detectedFps, willMerge, enableOverwriteOutput, exportConfirmEnabled, mainFileFormat, mainStreams, exportExtraStreams, areWeCutting, simpleMode, prefersReducedMotion, cleanupChoices, hideAllNotifications, segmentsOrInverse.selected, t, cutMergedFileTemplateOrDefault, segmentsToChapters, invertCutSegments, generateCutMergedFileNames, concatCutSegments, autoDeleteMergedSegments, tryDeleteFiles, nonCopiedExtraStreams, extractStreams, askForCleanupChoices, cleanupFiles, showOsNotification, openCutFinishedDialog, handleExportFailed]);
+  }, [cfrMode, onExportCfr, cfrSpanish, cfrSourceReason, cfrOptionReason, filePath, numStreamsToCopy, haveInvalidSegs, workingRef, setWorking, segmentsToChaptersOnly, cutFileTemplateOrDefault, generateCutFileNames, cutMultiple, outputDir, customOutDir, fileFormat, fileDuration, isRotationSet, effectiveRotation, copyFileStreams, allFilesMeta, keyframeCut, segmentsToExport, shortestFlag, ffmpegExperimental, preserveMetadata, preserveMetadataOnMerge, preserveMovData, preserveChapters, movFastStart, avoidNegativeTs, paramsByFile, detectedFps, willMerge, enableOverwriteOutput, exportConfirmEnabled, mainFileFormat, mainStreams, exportExtraStreams, areWeCutting, simpleMode, prefersReducedMotion, cleanupChoices, hideAllNotifications, segmentsOrInverse.selected, t, cutMergedFileTemplateOrDefault, segmentsToChapters, invertCutSegments, generateCutMergedFileNames, concatCutSegments, autoDeleteMergedSegments, tryDeleteFiles, nonCopiedExtraStreams, extractStreams, askForCleanupChoices, cleanupFiles, showOsNotification, openCutFinishedDialog, handleExportFailed]);
 
   const onExportPress = useCallback(async () => {
     if (!filePath) return;
@@ -2878,7 +2893,7 @@ function App() {
 
                 {/* Dialogs */}
 
-                <ExportConfirm areWeCutting={areWeCutting} segmentsOrInverse={segmentsOrInverse} segmentsToExport={segmentsToExport} willMerge={willMerge} visible={exportConfirmOpen} onClosePress={closeExportConfirm} onExportConfirm={onExportConfirm} cfrUnavailableReasons={cfrUnavailableReasons} renderOutFmt={renderOutFmt} outputDir={outputDir} numStreamsTotal={numStreamsTotal} numStreamsToCopy={numStreamsToCopy} onShowStreamsSelectorClick={handleShowStreamsSelectorClick} outFormat={fileFormat} cutFileTemplate={cutFileTemplateOrDefault} cutMergedFileTemplate={cutMergedFileTemplateOrDefault} generateCutFileNames={generateCutFileNames} generateCutMergedFileNames={generateCutMergedFileNames} currentSegIndexSafe={currentSegIndexSafe} mainCopiedThumbnailStreams={mainCopiedThumbnailStreams} hvc1NeededStreams={hvc1NeededStreams} needSmartCut={needSmartCut} isEncoding={isEncoding} encBitrate={encBitrate} setEncBitrate={setEncBitrate} toggleSettings={toggleSettings} outputPlaybackRate={outputPlaybackRate} lossyMode={lossyMode} neighbouringKeyFrames={neighbouringKeyFrames} findNearestKeyFrameTime={findNearestKeyFrameTime} />
+                <ExportConfirm areWeCutting={areWeCutting} segmentsOrInverse={segmentsOrInverse} segmentsToExport={segmentsToExport} willMerge={willMerge} visible={exportConfirmOpen} onClosePress={closeExportConfirm} onExportConfirm={onExportConfirm} cfrMode={cfrMode} cfrSourceReason={cfrSourceReason} cfrOptionReason={cfrOptionReason} renderOutFmt={renderOutFmt} outputDir={outputDir} numStreamsTotal={numStreamsTotal} numStreamsToCopy={numStreamsToCopy} onShowStreamsSelectorClick={handleShowStreamsSelectorClick} outFormat={fileFormat} cutFileTemplate={cutFileTemplateOrDefault} cutMergedFileTemplate={cutMergedFileTemplateOrDefault} generateCutFileNames={generateCutFileNames} generateCutMergedFileNames={generateCutMergedFileNames} currentSegIndexSafe={currentSegIndexSafe} mainCopiedThumbnailStreams={mainCopiedThumbnailStreams} hvc1NeededStreams={hvc1NeededStreams} needSmartCut={needSmartCut} isEncoding={isEncoding} encBitrate={encBitrate} setEncBitrate={setEncBitrate} toggleSettings={toggleSettings} outputPlaybackRate={outputPlaybackRate} lossyMode={lossyMode} neighbouringKeyFrames={neighbouringKeyFrames} findNearestKeyFrameTime={findNearestKeyFrameTime} />
 
                 <Dialog.Root open={streamsSelectorShown} onOpenChange={setStreamsSelectorShown}>
                   <Dialog.Portal>

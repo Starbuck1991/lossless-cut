@@ -119,7 +119,9 @@ function ExportConfirm({
   visible,
   onClosePress,
   onExportConfirm,
-  cfrUnavailableReasons,
+  cfrMode,
+  cfrSourceReason,
+  cfrOptionReason,
   outFormat,
   renderOutFmt,
   outputDir,
@@ -150,7 +152,9 @@ function ExportConfirm({
   visible: boolean,
   onClosePress: () => void,
   onExportConfirm: () => void,
-  cfrUnavailableReasons: string[],
+  cfrMode: 'standard' | 'unsupported' | 'blocked' | 'cfr',
+  cfrSourceReason: string,
+  cfrOptionReason: string,
   outFormat: string | undefined,
   renderOutFmt: (style: CSSProperties) => ReactNode,
   outputDir: string | undefined,
@@ -180,6 +184,11 @@ function ExportConfirm({
   const { keyframeCut, toggleKeyframeCut, preserveCfr, setPreserveCfr, preserveMovData, setPreserveMovData, preserveMetadata, setPreserveMetadata, preserveChapters, setPreserveChapters, movFastStart, setMovFastStart, avoidNegativeTs, setAvoidNegativeTs, autoDeleteMergedSegments, exportConfirmEnabled, toggleExportConfirmEnabled, segmentsToChapters, setSegmentsToChapters, preserveMetadataOnMerge, setPreserveMetadataOnMerge, enableSmartCut, setEnableSmartCut, effectiveExportMode, enableOverwriteOutput, setEnableOverwriteOutput, ffmpegExperimental, setFfmpegExperimental, cutFromAdjustmentFrames, setCutFromAdjustmentFrames, cutToAdjustmentFrames, setCutToAdjustmentFrames, setCutFileTemplate, setCutMergedFileTemplate, simpleMode, keyframesEnabled } = useUserSettings();
 
   const [showAdvanced, setShowAdvanced] = useState(!simpleMode);
+  const spanishCfr = i18n.language.toLowerCase().startsWith('es');
+  const cfrNotice: GenericNotice | undefined = cfrMode === 'standard' ? undefined
+    : cfrMode === 'unsupported' ? { warning: true, text: (spanishCfr ? 'Preservar CFR no aplicable. Se utilizará el corte original. ' : 'Preserve CFR is not applicable. Standard cutting will be used. ') + cfrSourceReason }
+    : cfrMode === 'blocked' ? { warning: true, text: (spanishCfr ? 'Preservar CFR: corrige las opciones para exportar. ' : 'Preserve CFR: correct the export options. ') + cfrOptionReason }
+    : { text: spanishCfr ? 'Preservar CFR: se utilizará el motor CFR/PCM si los intervalos seleccionados son compatibles. Se ajustarán ambos extremos a fotogramas clave, independientemente del modo de corte estándar.' : 'Preserve CFR: the CFR/PCM engine will be used if the selected intervals are compatible. Both boundaries will be aligned to keyframes regardless of the standard cut mode.' };
 
   const togglePreserveChapters = useCallback(() => setPreserveChapters((val) => !val), [setPreserveChapters]);
   const togglePreserveMovData = useCallback(() => setPreserveMovData((val) => !val), [setPreserveMovData]);
@@ -378,6 +387,7 @@ function ExportConfirm({
       <table className={styles['options']}>
         <tbody>
           {notices.generic.map((notice) => renderGenericNotice(notice))}
+          {cfrNotice != null && renderGenericNotice(cfrNotice)}
 
           {segmentsOrInverse.selected.length !== segmentsOrInverse.all.length && (
             <tr>
@@ -644,9 +654,7 @@ function ExportConfirm({
               <AnimatedTr>
                 <td>
                   {i18n.language.toLowerCase().startsWith('es') ? 'Preservar CFR (si aplica)' : 'Preserve CFR (if applicable)'}
-                  {preserveCfr && renderNotice({ text: cfrUnavailableReasons.length > 0
-                    ? (i18n.language.toLowerCase().startsWith('es') ? 'Se utilizará el corte original. ' : 'Standard cutting will be used. ') + cfrUnavailableReasons.join(' ')
-                    : (i18n.language.toLowerCase().startsWith('es') ? 'Se comprobará el CFR de los segmentos al exportar.' : 'CFR of selected segments will be checked on export.') })}
+                  {preserveCfr && cfrMode === 'cfr' && renderNotice({ text: spanishCfr ? 'Se comprobarán las marcas de tiempo reales al exportar.' : 'Actual packet timestamps will be checked on export.' })}
                 </td>
                 <td>
                   <Switch checked={preserveCfr} onCheckedChange={setPreserveCfr} />
