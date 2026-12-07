@@ -77,6 +77,7 @@ try {
     const expectedFrames = await frames(source);
     const expectedPcm = await raw(source);
     const bytes = sampleRate * channels * Number(audioFormat.slice(1, 3)) / 8;
+    console.log('Testing', rate, audioFormat, channels, inputExt, '->', outputExt);
     const result = await exportCfrPcm({ input: source, output: dest, segments: [{ start: .2, end: .8 }, { start: 2.2, end: 2.8 }], verifyHashes: true, tools });
     assert.equal(result.fps, rate);
     assert.equal(result.frames, rate * 2);

@@ -316,7 +316,17 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
     const actualAudio = await audioProbe(candidate, verifyAudio);
     const outputSize = (await stat(candidate)).size;
     const samples = totalFrames * samplesPerFrame;
-    check(actualAudio.spec.format === audio.spec.format && actualAudio.spec.rate === sampleRate && actualAudio.spec.channels === audio.spec.channels && (audio.spec.layout == null || audio.spec.layout === 'unknown' || actualAudio.spec.layout === audio.spec.layout), 'PCM format or channel layout changed.');
+    const sourceLayout = audio.spec.layout;
+    const finalLayout = actualAudio.spec.layout;
+    const layoutMissing = finalLayout == null || finalLayout === 'unknown';
+    const defaultLayouts: Record<number, string> = { 1: 'mono', 2: 'stereo', 3: '2.1', 4: '4.0', 5: '5.0', 6: '5.1', 7: '6.1', 8: '7.1' };
+    const sourceLayoutKnown = sourceLayout != null && sourceLayout !== 'unknown';
+    // Some MOV/MP4/MKV muxers omit layout metadata. Only accept that if
+    // the source uses the canonical channel order for its channel count.
+    // The sample hash below still checks every interleaved channel byte.
+    const layoutOmitted = sourceLayoutKnown && layoutMissing;
+    check(actualAudio.spec.format === audio.spec.format && actualAudio.spec.rate === sampleRate && actualAudio.spec.channels === audio.spec.channels, 'PCM format changed: ' + JSON.stringify(audio.spec) + ' -> ' + JSON.stringify(actualAudio.spec));
+    check(!sourceLayoutKnown || sourceLayout === finalLayout || (layoutOmitted && sourceLayout === defaultLayouts[audio.spec.channels]), 'PCM channel layout changed: ' + sourceLayout + ' -> ' + finalLayout);
     const actualRanges = planAudio(actualAudio.packets, 0, samples, actualAudio.raw ? actualAudio.samples * bytesPerSample : outputSize, bytesPerSample);
     check(actualAudio.packets[0]?.pts === 0 && actualAudio.packets.at(-1)!.pts + actualAudio.packets.at(-1)!.duration === samples, 'Unexpected final audio duration or start.');
     verifyAudio(1);
@@ -378,7 +388,7 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
       if (created) await rm(destination, { force: true });
       throw error;
     } finally { await inputFile.close(); }
-    return { frames: totalFrames, fps, duration: totalFrames / fps, overlaps, verifyHashes };
+    return { frames: totalFrames, fps, duration: totalFrames / fps, overlaps, verifyHashes, layoutOmitted };
   } finally {
     phase('cleanup', false, false);
     await rm(work, { recursive: true, force: true });

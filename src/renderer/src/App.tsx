@@ -1151,6 +1151,7 @@ function App() {
         ? [spanish ? 'Los cortes ampliados se solapan: puede repetirse contenido.' : 'Expanded cuts overlap: content may repeat.']
         : [];
       if (generated.problems.error != null) warnings.push(generated.problems.error);
+      if (result.layoutOmitted) warnings.push(spanish ? 'El contenedor de salida no conserva la etiqueta de disposición de canales PCM. Las muestras y el número de canales se han verificado.' : 'The output container omits the PCM channel layout label. Audio samples and channel count have been verified.');
       if (preserveMovData || preserveMetadataOnMerge) warnings.push(spanish ? 'La exportación CFR no aplica las opciones adicionales de conservación de metadatos MOV.' : 'CFR export does not apply the additional MOV metadata preservation settings.');
       const notices = [spanish
         ? 'CFR de ' + result.fps + ' FPS y audio PCM verificados. Los SHA-256 de los paquetes de video y de las muestras de audio coinciden con el original.'

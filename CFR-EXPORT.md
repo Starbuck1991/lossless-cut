@@ -7,3 +7,5 @@ The CFR path currently supports single-segment export or merging multiple segmen
 The original engine remains unchanged. Tests cover exact decoded frames, PCM samples, overlaps, file-size reduction, and rejection of VFR intervals. DaVinci Resolve compatibility remains a local validation task.
 
 The normal progress dialog reports the current CFR phase and its percentage, resetting when the phase changes. Packet scans estimate completion from the highest file position scanned; FFmpeg cutting/muxing uses its time-based progress, and PCM copy, audio hashing and final file writing use byte counts. Cleanup is indeterminate. The displayed elapsed time is cumulative, not a remaining-time estimate.
+
+Some containers omit channel-layout metadata for PCM. The engine allows this only for canonical source layouts and reports it as a warning; sample bytes, channel count, sample rate and PCM codec remain verified. Noncanonical known layouts cannot silently be discarded.
