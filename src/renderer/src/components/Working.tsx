@@ -14,7 +14,7 @@ function Working({ text, progress, onAbortClick }: {
   progress?: number | undefined,
   onAbortClick: () => void
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   const [startedAt] = useState(() => new Date());
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -49,7 +49,7 @@ function Working({ text, progress, onAbortClick }: {
         </div>
 
         <div style={{ marginBottom: '.5em', fontSize: '.9em', color: 'var(--gray-11)', textAlign: 'center' }}>
-          {t('Elapsed: {{seconds}} seconds', { seconds: (elapsedMs / 1000).toFixed(1) })}
+          {t('Elapsed: {{seconds}} seconds', { seconds: (elapsedMs / 1000).toLocaleString(i18n.resolvedLanguage, { minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: false }) })}
         </div>
 
         {(progress != null) && (

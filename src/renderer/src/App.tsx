@@ -1124,7 +1124,7 @@ function App() {
         if (!active || progress == null) return;
         if (progress.phase !== lastPhase) {
           lastPhase = progress.phase;
-          const text = phaseLabels[progress.phase][spanish ? 0 : 1] + (progress.approximate ? (spanish ? ' (aprox.)' : ' (approx.)') : '');
+          const text = phaseLabels[progress.phase][spanish ? 0 : 1];
           setWorking({ text, abortController: controller });
         }
         setProgress(progress.fraction);
