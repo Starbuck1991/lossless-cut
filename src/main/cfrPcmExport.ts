@@ -73,7 +73,7 @@ function checkCfr(video: Video, start: number, end: number, fps: number, source 
   };
   const tolerance = Math.max(video.tick * 1.01, 0.000001);
   for (let i = start; i < end; i += 1) {
-    requireCfr(Math.abs(video.times[i]! - video.times[start]! - (i - start) / fps) <= tolerance && Math.abs(video.frames[i]!.duration * video.tick - 1 / fps) <= tolerance, 'Non-CFR video inside selected segment at frame ' + i);
+    requireCfr(Math.abs(video.times[i]! - video.times[start]! - (i - start) / fps) <= tolerance && Math.abs(video.frames[i]!.duration * video.tick - 1 / fps) <= tolerance, 'Non-CFR video inside selected segment at frame ' + i + ': PTS delta=' + (video.times[i]! - video.times[start]!) + ', expected=' + ((i - start) / fps) + ', duration=' + (video.frames[i]!.duration * video.tick) + ', expected duration=' + (1 / fps) + ', time base=' + video.tick);
   }
   requireCfr(Math.abs(video.times[end]! - video.times[start]! - (end - start) / fps) <= tolerance, 'Discontinuity at segment end.');
 }
@@ -228,13 +228,19 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
       // Normalize only the timestamp quantization of a proven CFR frame grid.
       // No encoded video payload is modified; packet hashes are checked later.
       checkCfr(video, 0, video.frames.length, fps, true);
+      // Establish the MOV time base before applying setts. Changing the
+      // time base and timestamps together is not reliable across FFmpeg versions.
+      const remuxed = join(work, 'remuxed-video.mov');
       videoSource = join(work, 'normalized-video.mov');
-      const ticksPerFrame = timescale / fps;
-      const bsf = 'setts=pts=round(PTS*TB*' + fps + ')*' + ticksPerFrame + ':dts=round(DTS*TB*' + fps + ')*' + ticksPerFrame + ':duration=' + ticksPerFrame + ':time_base=1/' + timescale;
-      await ff(['-copyts', '-start_at_zero', '-i', source, '-map', '0:v:0', '-c', 'copy', '-bsf:v', bsf, '-tag:v', videoTag, '-video_track_timescale', String(timescale), '-movie_timescale', String(timescale), '-avoid_negative_ts', 'disabled', videoSource], video.frames.length / fps, (p) => splitProgress(p / 2));
+      const movArgs = ['-tag:v', videoTag, '-video_track_timescale', String(timescale), '-movie_timescale', String(timescale), '-avoid_negative_ts', 'disabled'];
+      await ff(['-copyts', '-start_at_zero', '-i', source, '-map', '0:v:0', '-c', 'copy', ...movArgs, remuxed], video.frames.length / fps, (p) => splitProgress(p / 4));
+      const bsf = 'setts=pts=round(PTS*TB*' + fps + ')/(' + fps + '*TB):dts=round(DTS*TB*' + fps + ')/(' + fps + '*TB):duration=1/(' + fps + '*TB)';
+      await ff(['-copyts', '-start_at_zero', '-i', remuxed, '-map', '0:v:0', '-c', 'copy', '-bsf:v', bsf, ...movArgs, videoSource], video.frames.length / fps, (p) => splitProgress((1 + p) / 4));
+      compareVideo(await videoProbe(videoSource, (p) => splitProgress((2 + p) / 4)), video.frames, verifyHashes, fps);
+      await rm(remuxed, { force: true });
     }
     const splitTimes = bounds.slice(1, -1).map((i) => (sourceMkv ? i / fps : video.times[i]!).toFixed(9));
-    await ff(['-copyts', '-start_at_zero', '-i', videoSource, '-map', '0:v:0', '-c', 'copy', '-map_metadata', '-1', '-map_chapters', '-1', '-avoid_negative_ts', 'disabled', '-f', 'segment', '-reset_timestamps', '1', '-segment_format', 'mov', '-segment_format_options', 'video_track_timescale=' + timescale + ':movie_timescale=' + timescale + ':avoid_negative_ts=disabled', '-segment_time_delta', '0.001', ...(splitTimes.length ? ['-segment_times', splitTimes.join(',')] : ['-segment_time', String(video.times.at(-1)! + 1)]), join(work, 'part%05d.mov')], video.times.at(-1)!, (p) => splitProgress(sourceMkv ? (1 + p) / 2 : p));
+    await ff(['-copyts', '-start_at_zero', '-i', videoSource, '-map', '0:v:0', '-c', 'copy', '-map_metadata', '-1', '-map_chapters', '-1', '-avoid_negative_ts', 'disabled', '-f', 'segment', '-reset_timestamps', '1', '-segment_format', 'mov', '-segment_format_options', 'video_track_timescale=' + timescale + ':movie_timescale=' + timescale + ':avoid_negative_ts=disabled', '-segment_time_delta', '0.001', ...(splitTimes.length ? ['-segment_times', splitTimes.join(',')] : ['-segment_time', String(video.times.at(-1)! + 1)]), join(work, 'part%05d.mov')], video.times.at(-1)!, (p) => splitProgress(sourceMkv ? (3 + p) / 4 : p));
     splitProgress(1);
     const partsProgress = phase('checkParts', true);
     const lines = ['ffconcat version 1.0'];
