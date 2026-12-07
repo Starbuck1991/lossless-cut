@@ -910,5 +910,5 @@
   "\"{{property}}\" must be a number": "\"{{property}}\" debe ser un número",
   "\"{{property}}\" must be a string": "\"{{property}}\" debe ser una cadena",
   "\"{{property}}\" must be an object of strings": "\"{{property}}\" debe ser un objeto de cadenas",
-  "Elapsed: {{seconds}} seconds": "Tiempo transcurrido: {{seconds}} s"
+  "Elapsed: {{seconds}} seconds": "Transcurridos: {{seconds}} s"
 }
