@@ -1116,7 +1116,7 @@ function App() {
       hashAudio: ['Verificando SHA-256 del audio', 'Verifying audio SHA-256'],
       publish: ['Guardando archivo verificado', 'Saving verified file'],
       cleanup: ['Eliminando archivos temporales', 'Removing temporary files'],
-    };
+    } as const;
     const interval = setInterval(() => {
       if (polling || !active) return;
       polling = true;
