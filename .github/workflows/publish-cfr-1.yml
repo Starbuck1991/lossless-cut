@@ -1,0 +1,74 @@
+name: Publish CFR 3.70.2-CFR.1
+
+on:
+  push:
+    branches: [lossless-cfr-pcm]
+    paths: ['.github/workflows/publish-cfr-1.yml']
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: publish-cfr-1
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish verified Windows build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag='v3.70.2-cfr.1'
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to replace it."
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/cfr-release"
+          gh run download 47824999072 --name LosslessCut-CFR-Windows-x64 --dir "$RUNNER_TEMP/cfr-release"
+          mapfile -t assets < <(find "$RUNNER_TEMP/cfr-release" -type f -name '*.zip')
+          if [ "${#assets[@]}" -ne 1 ]; then
+            echo "Expected exactly one verified portable ZIP"
+            exit 1
+          fi
+          asset="$RUNNER_TEMP/LosslessCut-CFR-3.70.2-CFR.1-Windows-x64.zip"
+          mv "${assets[0]}" "$asset"
+          cat > "$RUNNER_TEMP/cfr-notes.md" <<'RELEASE_NOTES'
+          # LosslessCut CFR Edition 3.70.2-CFR.1
+          
+          Primera versión preliminar / First pre-release
+          
+          ## Español
+          
+          Añade la opción **Preservar CFR (si aplica)** a las opciones avanzadas de exportación para evitar alteraciones de cadencia y sincronización observadas en determinados cortes sin recodificación de grabaciones CFR con audio PCM.
+          
+          - H.264 y HEVC, MOV/MP4/MKV, PCM entero de 16/24/32 bits, CFR entero con frecuencia de muestreo divisible entre los FPS.
+          - Cortes ajustados a fotogramas clave, reconstrucción temporal y verificación SHA-256 de vídeo y audio, sin recodificación.
+          - Progreso por fases y eliminación de archivos intermedios.
+          - El método original sigue disponible; se muestra una advertencia cuando se utiliza por incompatibilidad.
+          
+          Extrae todo el ZIP en una carpeta y ejecuta LosslessCut.exe. La opción CFR está desactivada por defecto. No mezcles archivos de compilaciones diferentes.
+          
+          ## English
+          
+          Adds **Preserve CFR (if applicable)** to advanced export options to address frame-timing and synchronization issues observed in some lossless edits of CFR recordings with PCM audio.
+          
+          - H.264 and HEVC, MOV/MP4/MKV, 16/24/32-bit integer PCM, integer CFR with a sample rate divisible by the frame rate.
+          - Keyframe-aligned cuts, timeline reconstruction and SHA-256 verification of video and audio, without re-encoding.
+          - Per-phase progress and intermediate-file cleanup.
+          - The original export method remains available; incompatible inputs trigger a fallback warning.
+          
+          Extract the entire ZIP into a folder and launch LosslessCut.exe. CFR mode is off by default. Do not mix files from different builds.
+          
+          **Experimental / Experimental:** one video and one PCM audio track; fractional frame rates and compressed audio are not supported by this engine. Keyframe-aligned cuts can retain extra frames. Not all format combinations have been tested. The Windows ZIP is unsigned. This is an unofficial fork.
+          
+          [Technical details / Detalles técnicos](https://github.com/Starbuck1991/lossless-cut/blob/lossless-cfr-pcm/CFR-EXPORT.md)
+          
+          Built from commit `c925824899a99712e09c9fb67c97d6c82e4d0952` — [successful automated tests and build](https://github.com/Starbuck1991/lossless-cut/actions/runs/47824999072).
+          RELEASE_NOTES
+          gh release create "$tag" "$asset" --target c925824899a99712e09c9fb67c97d6c82e4d0952 --title "LosslessCut CFR Edition 3.70.2-CFR.1" --prerelease --notes-file "$RUNNER_TEMP/cfr-notes.md"

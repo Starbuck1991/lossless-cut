@@ -1,3 +1,31 @@
+# LosslessCut CFR Edition (experimental fork)
+
+[Download / Descargar Windows x64](https://github.com/Starbuck1991/lossless-cut/releases) · [CFR source code / Código fuente CFR](https://github.com/Starbuck1991/lossless-cut/tree/lossless-cfr-pcm) · [Technical details / Detalles técnicos](https://github.com/Starbuck1991/lossless-cut/blob/lossless-cfr-pcm/CFR-EXPORT.md)
+
+## Español
+
+Este fork de [LosslessCut](https://github.com/mifi/lossless-cut) nace de un problema observado al editar grabaciones con frecuencia de fotogramas constante (CFR), especialmente las realizadas con OBS y audio PCM: al cortar y unir segmentos sin recodificar, en determinados archivos el vídeo resultante puede presentar una cadencia variable (VFR) o problemas de sincronización entre el vídeo y el audio. Esto puede dificultar su edición posterior en programas como DaVinci Resolve.
+
+La solución propuesta es un modo de exportación opcional, **Preservar CFR (si aplica)**, integrado en las opciones avanzadas originales. Analiza las marcas de tiempo reales, ajusta los cortes a fotogramas clave, reconstruye la línea temporal con una cadencia constante y conserva las muestras PCM correspondientes. Comprueba los paquetes de vídeo y las muestras de audio mediante SHA-256 antes de entregar el resultado. No recodifica el vídeo ni el audio y elimina físicamente el material descartado, salvo los márgenes necesarios para los cortes en fotogramas clave.
+
+El objetivo es conservar al máximo la interfaz, el funcionamiento y el motor de exportación original de LosslessCut. Cuando el material no es compatible, el programa puede recurrir al método original con una advertencia; un fallo de verificación del motor CFR detiene la exportación.
+
+**Compatibilidad experimental:** MOV, MP4 y MKV; H.264 y HEVC; PCM entero de 16, 24 o 32 bits; frecuencias CFR enteras con una frecuencia de muestreo divisible entre los FPS. Una pista de vídeo y una de audio. No todas las combinaciones de formatos están necesariamente cubiertas por las pruebas. Las frecuencias fraccionarias y el audio comprimido no están admitidos por el nuevo motor. Los cortes pueden incluir fotogramas adicionales al ajustarse a los fotogramas clave. Las compilaciones se distribuyen inicialmente para Windows x64.
+
+## English
+
+This fork of [LosslessCut](https://github.com/mifi/lossless-cut) addresses an issue observed when editing constant-frame-rate (CFR) recordings, particularly OBS recordings with PCM audio: after lossless cutting and merging, some resulting files may exhibit variable frame timing (VFR) or audio/video synchronization issues. This can complicate further editing in applications such as DaVinci Resolve.
+
+The proposed solution is an optional export mode, **Preserve CFR (if applicable)**, integrated into the original advanced export options. It inspects actual timestamps, aligns cuts to keyframes, reconstructs the timeline at a constant frame rate, and retains the corresponding PCM samples. SHA-256 checks verify video packets and audio samples before the result is delivered. Neither video nor audio is re-encoded, and discarded material is physically removed, except for the margins needed for keyframe-aligned cuts.
+
+The goal is to preserve as much of LosslessCut's original interface, workflow and export engine as possible. Unsupported material may fall back to the original method with a warning; a CFR verification failure stops the export.
+
+**Experimental compatibility:** MOV, MP4 and MKV; H.264 and HEVC; 16-, 24- or 32-bit integer PCM; integer CFR rates where the sample rate is divisible by the frame rate. One video and one audio track. Not every format combination is necessarily covered by the tests. Fractional frame rates and compressed audio are not supported by the new engine. Keyframe alignment may retain additional frames at cut boundaries. Initial binaries are provided for Windows x64.
+
+This is an unofficial fork, not an official LosslessCut release. Original project and credits follow below.
+
+---
+
 <div align="center">
 	<br>
   <p><a href="https://losslesscut.app/"><img src="src/renderer/src/icon.svg" width="120" alt="LosslessCut" /></a></p>
