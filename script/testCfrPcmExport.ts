@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execa } from 'execa';
 import { CfrIncompatibleError, exportCfrPcm, outwardBounds } from '../src/main/cfrPcmExport.ts';
+import type { CfrProgress } from '../src/main/cfrPcmExport.ts';
 import { getCfrExportMode } from '../src/common/cfrExportMode.ts';
 
 const dir = await mkdtemp(join(tmpdir(), 'llc cfr test '));
@@ -29,7 +30,16 @@ try {
   assert.equal(sourceFrames.length, 240);
   assert.equal(sourcePcm.length, 4 * 48000 * 6);
   const output = join(dir, 'edited.mov');
-  const result = await exportCfrPcm({ input, output, segments: [{ start: 0.2, end: 0.8 }, { start: 2.2, end: 2.8 }], verifyHashes: true, tools });
+  const progressEvents: CfrProgress[] = [];
+  const result = await exportCfrPcm({ input, output, segments: [{ start: 0.2, end: 0.8 }, { start: 2.2, end: 2.8 }], verifyHashes: true, tools, onProgress: (event) => progressEvents.push(event) });
+  assert.deepEqual([...new Set(progressEvents.map((e) => e.phase))], ['metadata', 'scanVideo', 'scanAudio', 'plan', 'split', 'checkParts', 'copyAudio', 'mux', 'verifyVideo', 'verifyAudio', 'hashAudio', 'publish', 'cleanup']);
+  for (const phase of new Set(progressEvents.map((e) => e.phase))) {
+    const values = progressEvents.filter((e) => e.phase === phase).flatMap((e) => e.fraction == null ? [] : [e.fraction]);
+    if (phase === 'cleanup') { assert.equal(values.length, 0); continue; }
+    assert.equal(values[0], 0);
+    assert.equal(values.at(-1), 1);
+    assert.ok(values.every((v, i) => v >= 0 && v <= 1 && (i === 0 || v >= values[i - 1]!)));
+  }
   assert.equal(result.frames, 120);
   assert.equal(result.duration, 2);
   assert.equal(result.overlaps, false);

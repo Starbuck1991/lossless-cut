@@ -1,5 +1,4 @@
-import { constants } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, open, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, extname, join, resolve } from 'node:path';
 
@@ -14,9 +13,12 @@ type Probe = { streams: Stream[], packets: Packet[], format: { start_time: strin
 type Segment = { start: number, end: number };
 type Video = { frames: Packet[], times: number[], origin: number, tick: number, stream: Stream };
 type AudioRange = { offset: number, bytes: number };
+export type CfrPhase = 'metadata' | 'scanVideo' | 'scanAudio' | 'plan' | 'split' | 'checkParts' | 'copyAudio' | 'mux' | 'verifyVideo' | 'verifyAudio' | 'hashAudio' | 'publish' | 'cleanup';
+export type CfrProgress = { phase: CfrPhase, fraction: number | undefined, approximate: boolean };
+type Report = (fraction: number) => void;
 type Tools = {
-  probe: (args: string[]) => Promise<Uint8Array>,
-  ffmpeg: (args: string[]) => Promise<unknown>,
+  probe: (args: string[], progress?: { fileSize: number, report: Report }) => Promise<Uint8Array>,
+  ffmpeg: (args: string[], progress?: { duration: number, report: Report }) => Promise<unknown>,
 };
 
 function check(condition: unknown, message: string): asserts condition {
@@ -99,8 +101,8 @@ function compareVideo(actual: Video, expected: Packet[], hashes: boolean) {
   if (hashes) check(actual.frames.every((p, i) => p.data_hash != null && p.data_hash === expected[i]?.data_hash), 'Video packet SHA-256 mismatch.');
 }
 
-export async function exportCfrPcm({ input, output, segments, verifyHashes = false, signal, tools }: {
-  input: string, output: string, segments: Segment[], verifyHashes?: boolean, signal?: AbortSignal, tools: Tools,
+export async function exportCfrPcm({ input, output, segments, verifyHashes = false, signal, tools, onProgress }: {
+  input: string, output: string, segments: Segment[], verifyHashes?: boolean, signal?: AbortSignal, tools: Tools, onProgress?: (progress: CfrProgress) => void,
 }) {
   check(extname(input).toLowerCase() === '.mov' && extname(output).toLowerCase() === '.mov' && resolve(input) !== resolve(output), 'Only distinct MOV input/output paths are supported.');
   check(segments.length > 0, 'No selected segments.');
@@ -108,28 +110,44 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
   const destination = resolve(output);
   signal?.throwIfAborted();
   const sourceSize = (await stat(source)).size;
-  const probe = async (args: string[]) => {
+  const phase = (name: CfrPhase, approximate = false, measured = true) => {
+    let last = 0;
+    onProgress?.({ phase: name, fraction: measured ? 0 : undefined, approximate });
+    return (value: number) => {
+      if (!Number.isFinite(value)) return;
+      last = Math.max(last, Math.min(1, Math.max(0, value)));
+      onProgress?.({ phase: name, fraction: last, approximate });
+    };
+  };
+  const probe = async (args: string[], progress?: { fileSize: number, report: Report }) => {
     signal?.throwIfAborted();
-    const result = await tools.probe(['-v', 'error', ...args, '-of', 'json']);
+    const result = await tools.probe(['-v', 'error', ...args, '-of', 'json'], progress);
     signal?.throwIfAborted();
     return JSON.parse(new TextDecoder().decode(result)) as Probe;
   };
-  const videoProbe = async (path: string) => readVideo(await probe(['-select_streams', 'v:0', '-show_streams', '-show_packets', '-show_entries', 'stream=codec_name,time_base,width,height,pix_fmt:packet=pts,dts,duration,flags,data_hash', ...(verifyHashes ? ['-show_data_hash', 'sha256'] : []), path]));
-  const audioProbe = async (path: string) => readAudio(await probe(['-select_streams', 'a:0', '-show_streams', '-show_packets', '-show_entries', 'stream=codec_name,sample_rate,channels,time_base:packet=pts,duration,size,flags,pos', path]));
-  const ff = async (args: string[]) => {
+  const videoProbe = async (path: string, report?: Report) => readVideo(await probe(['-select_streams', 'v:0', '-show_streams', '-show_packets', '-show_entries', 'stream=codec_name,time_base,width,height,pix_fmt:packet=pts,dts,duration,flags,data_hash,pos', ...(verifyHashes ? ['-show_data_hash', 'sha256'] : []), path], report == null ? undefined : { fileSize: (await stat(path)).size, report }));
+  const audioProbe = async (path: string, report?: Report) => readAudio(await probe(['-select_streams', 'a:0', '-show_streams', '-show_packets', '-show_entries', 'stream=codec_name,sample_rate,channels,time_base:packet=pts,duration,size,flags,pos', path], report == null ? undefined : { fileSize: (await stat(path)).size, report }));
+  const ff = async (args: string[], duration: number, report: Report) => {
     signal?.throwIfAborted();
-    await tools.ffmpeg(['-hide_banner', '-nostdin', '-v', 'warning', '-xerror', '-n', ...args]);
+    await tools.ffmpeg(['-hide_banner', '-nostdin', '-v', 'warning', '-xerror', '-n', ...args], { duration, report });
     signal?.throwIfAborted();
   };
 
+  const metadataProgress = phase('metadata');
   const metadata = await probe(['-show_streams', '-show_format', '-show_entries', 'stream=codec_type:format=start_time', source]);
   check(metadata.streams.length === 2 && metadata.streams.filter((s) => s.codec_type === 'video').length === 1 && metadata.streams.filter((s) => s.codec_type === 'audio').length === 1, 'Expected exactly one video and one audio stream.');
-  const video = await videoProbe(source);
-  const audio = await audioProbe(source);
+  metadataProgress(1);
+  const scanVideo = phase('scanVideo', true);
+  const video = await videoProbe(source, scanVideo);
+  scanVideo(1);
+  const scanAudio = phase('scanAudio', true);
+  const audio = await audioProbe(source, scanAudio);
+  scanAudio(1);
+  const planProgress = phase('plan');
   check(Math.abs(video.origin - Number(metadata.format.start_time)) < 0.00001, 'Unsupported container time origin.');
   const keys = video.frames.flatMap((p, i) => p.flags.includes('K') ? [i] : []);
   keys.push(video.frames.length);
-  const plans = segments.map((segment) => {
+  const plans = segments.map((segment, i) => {
     const { start, end } = outwardBounds(keys, video.times, segment);
     checkCfr(video, start, end, true);
     const from = (video.origin + video.times[start]!) * sampleRate;
@@ -137,7 +155,9 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
     const first = Math.round(from);
     const last = Math.round(to);
     check(Math.abs(from - first) < 0.001 && Math.abs(to - last) < 0.001 && last - first === (end - start) * samplesPerFrame, 'Video does not align with PCM sample grid.');
-    return { start, end, ranges: planAudio(audio, first, last, sourceSize) };
+    const ranges = planAudio(audio, first, last, sourceSize);
+    planProgress((i + 1) / segments.length);
+    return { start, end, ranges };
   });
   const overlaps = plans.some((p, i) => i > 0 && p.start < plans[i - 1]!.end);
   const bounds = [...new Set([0, video.frames.length, ...plans.flatMap((p) => [p.start, p.end])])].sort((a, b) => a - b);
@@ -148,18 +168,29 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
   const pcmPath = join(work, 'audio.pcm');
   const candidate = join(work, 'result.mov');
   try {
+    const splitProgress = phase('split');
     const splitTimes = bounds.slice(1, -1).map((i) => video.times[i]!.toFixed(9));
-    await ff(['-copyts', '-start_at_zero', '-i', source, '-map', '0:v:0', '-c', 'copy', '-map_metadata', '-1', '-map_chapters', '-1', '-avoid_negative_ts', 'disabled', '-f', 'segment', '-reset_timestamps', '1', '-segment_format', 'mov', '-segment_format_options', 'video_track_timescale=60000:movie_timescale=60000:avoid_negative_ts=disabled', '-segment_time_delta', '0.001', ...(splitTimes.length ? ['-segment_times', splitTimes.join(',')] : ['-segment_time', String(video.times.at(-1)! + 1)]), join(work, 'part%05d.mov')]);
+    await ff(['-copyts', '-start_at_zero', '-i', source, '-map', '0:v:0', '-c', 'copy', '-map_metadata', '-1', '-map_chapters', '-1', '-avoid_negative_ts', 'disabled', '-f', 'segment', '-reset_timestamps', '1', '-segment_format', 'mov', '-segment_format_options', 'video_track_timescale=60000:movie_timescale=60000:avoid_negative_ts=disabled', '-segment_time_delta', '0.001', ...(splitTimes.length ? ['-segment_times', splitTimes.join(',')] : ['-segment_time', String(video.times.at(-1)! + 1)]), join(work, 'part%05d.mov')], video.times.at(-1)!, splitProgress);
+    splitProgress(1);
+    const partsProgress = phase('checkParts', true);
     const lines = ['ffconcat version 1.0'];
     const checked = new Set<number>();
     let framesSoFar = 0;
+    const selectedParts = new Set<number>();
+    for (const p of plans) {
+      for (let i = bounds.indexOf(p.start); bounds[i]! < p.end; i += 1) selectedParts.add(i);
+    }
+    const uniqueFrames = [...selectedParts].reduce((sum, i) => sum + bounds[i + 1]! - bounds[i]!, 0);
+    let verifiedFrames = 0;
     for (const p of plans) {
       for (let i = bounds.indexOf(p.start); bounds[i]! < p.end; i += 1) {
         const first = bounds[i]!;
         const last = bounds[i + 1]!;
         if (!checked.has(i)) {
-          compareVideo(await videoProbe(join(work, partName(i))), video.frames.slice(first, last), verifyHashes);
+          compareVideo(await videoProbe(join(work, partName(i)), (fraction) => partsProgress((verifiedFrames + fraction * (last - first)) / uniqueFrames)), video.frames.slice(first, last), verifyHashes);
           checked.add(i);
+          verifiedFrames += last - first;
+          partsProgress(verifiedFrames / uniqueFrames);
         }
         lines.push("file '" + partName(i) + "'");
         const us1 = Math.round(framesSoFar * 1e6 / fps);
@@ -171,6 +202,9 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
     check(framesSoFar === totalFrames, 'Unexpected planned frame count.');
     const concatPath = join(work, 'video.ffconcat');
     await writeFile(concatPath, lines.join('\n') + '\n');
+    partsProgress(1);
+    const audioProgress = phase('copyAudio');
+    const totalAudioBytes = totalFrames * samplesPerFrame * bytesPerSample;
     const hash = createHash('sha256');
     const src = await open(source, 'r');
     try {
@@ -190,6 +224,7 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
               if (verifyHashes) hash.update(buffer.subarray(0, bytesRead));
               done += bytesRead;
               written += bytesRead;
+              audioProgress(written / totalAudioBytes);
             }
           }
         }
@@ -197,16 +232,25 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
       } finally { await dst.close(); }
     } finally { await src.close(); }
 
-    await ff(['-f', 'concat', '-safe', '1', '-i', concatPath, '-f', 's24le', '-ar', String(sampleRate), '-ac', '2', '-i', pcmPath, '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', '-tag:v', 'hvc1', '-video_track_timescale', '60000', '-movie_timescale', '60000', '-avoid_negative_ts', 'disabled', candidate]);
-    const actual = await videoProbe(candidate);
+    audioProgress(1);
+    const muxProgress = phase('mux');
+    await ff(['-f', 'concat', '-safe', '1', '-i', concatPath, '-f', 's24le', '-ar', String(sampleRate), '-ac', '2', '-i', pcmPath, '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', '-tag:v', 'hvc1', '-video_track_timescale', '60000', '-movie_timescale', '60000', '-avoid_negative_ts', 'disabled', candidate], totalFrames / fps, muxProgress);
+    muxProgress(1);
+    const verifyVideo = phase('verifyVideo', true);
+    const actual = await videoProbe(candidate, verifyVideo);
     compareVideo(actual, plans.flatMap((p) => video.frames.slice(p.start, p.end)), verifyHashes);
     check(actual.stream.width === video.stream.width && actual.stream.height === video.stream.height && actual.stream.pix_fmt === video.stream.pix_fmt, 'Output video format differs from source.');
-    const actualAudio = await audioProbe(candidate);
+    verifyVideo(1);
+    const verifyAudio = phase('verifyAudio', true);
+    const actualAudio = await audioProbe(candidate, verifyAudio);
     const outputSize = (await stat(candidate)).size;
     const samples = totalFrames * samplesPerFrame;
     const actualRanges = planAudio(actualAudio, 0, samples, outputSize);
     check(actualAudio[0]?.pts === 0 && actualAudio.at(-1)!.pts + actualAudio.at(-1)!.duration === samples, 'Unexpected final audio duration or start.');
+    verifyAudio(1);
     if (verifyHashes) {
+      const hashProgress = phase('hashAudio');
+      let hashedBytes = 0;
       const file = await open(candidate, 'r');
       const outputHash = createHash('sha256');
       try {
@@ -218,15 +262,47 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
             check(bytesRead > 0, 'Unexpected end of exported PCM.');
             outputHash.update(buffer.subarray(0, bytesRead));
             done += bytesRead;
+            hashedBytes += bytesRead;
+            hashProgress(hashedBytes / totalAudioBytes);
           }
         }
       } finally { await file.close(); }
       check(hash.digest('hex') === outputHash.digest('hex'), 'PCM SHA-256 mismatch.');
+      hashProgress(1);
     }
     signal?.throwIfAborted();
-    await copyFile(candidate, destination, constants.COPYFILE_EXCL);
+    const publishProgress = phase('publish');
+    const inputFile = await open(candidate, 'r');
+    let created = false;
+    try {
+      const outputFile = await open(destination, 'wx');
+      created = true;
+      try {
+        const buffer = Buffer.alloc(4 * 1024 * 1024);
+        let copied = 0;
+        while (copied < outputSize) {
+          signal?.throwIfAborted();
+          const { bytesRead } = await inputFile.read(buffer, 0, Math.min(buffer.length, outputSize - copied), copied);
+          check(bytesRead > 0, 'Unexpected end of verified output.');
+          let offset = 0;
+          while (offset < bytesRead) {
+            const { bytesWritten } = await outputFile.write(buffer, offset, bytesRead - offset, copied + offset);
+            check(bytesWritten > 0, 'Incomplete final file write.');
+            offset += bytesWritten;
+          }
+          copied += bytesRead;
+          publishProgress(Math.min(0.999, copied / outputSize));
+        }
+        signal?.throwIfAborted();
+      } finally { await outputFile.close(); }
+      publishProgress(1);
+    } catch (error) {
+      if (created) await rm(destination, { force: true });
+      throw error;
+    } finally { await inputFile.close(); }
     return { frames: totalFrames, duration: totalFrames / fps, overlaps, verifyHashes };
   } finally {
+    phase('cleanup', false, false);
     await rm(work, { recursive: true, force: true });
   }
 }

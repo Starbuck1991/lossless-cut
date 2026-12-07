@@ -190,10 +190,11 @@ export async function runFfmpegWithProgress({ ffmpegArgs, duration, onProgress }
   return process;
 }
 
-export async function runFfprobe(args: readonly string[], { timeout = isDev ? 10000 : 30000, logCli = true } = {}) {
+export async function runFfprobe(args: readonly string[], { timeout = isDev ? 10000 : 30000, logCli = true, onStdoutChunk, cancelSignal }: { timeout?: number, logCli?: boolean, onStdoutChunk?: (chunk: Uint8Array) => void, cancelSignal?: AbortSignal } = {}) {
   const ffprobePath = getFfprobePath();
   if (logCli) logger.info(getFfCommandLine('ffprobe', args));
-  const ps = execa(ffprobePath, args, getExecaBufferOptions());
+  const ps = execa(ffprobePath, args, getExecaBufferOptions(cancelSignal == null ? {} : { cancelSignal }));
+  if (onStdoutChunk != null) ps.stdout?.on('data', onStdoutChunk);
   const timer = setTimeout(() => {
     logger.warn('killing timed out ffprobe');
     ps.kill();

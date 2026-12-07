@@ -42,6 +42,7 @@ import * as ffmpeg from './ffmpeg.js';
 import * as compatPlayer from './compatPlayer.js';
 import { downloadMediaUrl } from './ffmpeg.js';
 import { CfrIncompatibleError, exportCfrPcm } from './cfrPcmExport.js';
+import type { CfrProgress } from './cfrPcmExport.js';
 import { hasDisabledNetworking, setDisableNetworking } from './networking.js';
 
 
@@ -472,19 +473,40 @@ function sendOsNotification(options: NotificationConstructorOptions) {
 }
 
 let cfrExportController: AbortController | undefined;
+let cfrExportProgress: CfrProgress | undefined;
 
 async function exportCfrPcmFromRenderer(options: { input: string, output: string, segments: { start: number, end: number }[] }) {
   if (cfrExportController != null) throw new Error('A CFR export is already running.');
   const controller = new AbortController();
   cfrExportController = controller;
+  cfrExportProgress = undefined;
   try {
     const result = await exportCfrPcm({
       ...options,
       verifyHashes: true,
       signal: controller.signal,
+      onProgress: (progress) => { cfrExportProgress = progress; },
       tools: {
-        probe: async (args) => (await ffmpeg.runFfprobe(args, { timeout: 600000 })).stdout,
-        ffmpeg: (args) => ffmpeg.runFfmpeg(args),
+        probe: async (args, progress) => {
+          let pending = '';
+          let highWater = 0;
+          const decoder = new TextDecoder();
+          const onStdoutChunk = progress == null ? undefined : (chunk: Uint8Array) => {
+            pending += decoder.decode(chunk, { stream: true });
+            const lastLine = pending.lastIndexOf('\n');
+            if (lastLine < 0) return;
+            const complete = pending.slice(0, lastLine + 1);
+            pending = pending.slice(lastLine + 1);
+            for (const match of complete.matchAll(/"pos"\s*:\s*"?(\d+)"?/g)) highWater = Math.max(highWater, Number(match[1]));
+            progress.report(Math.min(0.999, highWater / progress.fileSize));
+          };
+          return (await ffmpeg.runFfprobe(args, { timeout: 600000, cancelSignal: controller.signal, ...(onStdoutChunk == null ? {} : { onStdoutChunk }) })).stdout;
+        },
+        ffmpeg: async (args, progress) => {
+          if (progress == null) return ffmpeg.runFfmpeg(args);
+          const ffmpegArgs = args.map((arg, i) => i > 0 && args[i - 1] === '-v' && arg === 'warning' ? 'info' : arg);
+          return ffmpeg.runFfmpegWithProgress({ ffmpegArgs, duration: progress.duration, onProgress: (fraction) => progress.report(Math.min(0.999, fraction)) });
+        },
       },
     });
     return { status: 'exported' as const, ...result };
@@ -493,6 +515,7 @@ async function exportCfrPcmFromRenderer(options: { input: string, output: string
     throw error;
   } finally {
     cfrExportController = undefined;
+    cfrExportProgress = undefined;
   }
 }
 
@@ -504,6 +527,7 @@ function cancelCfrPcmExport() {
 const remoteApi = {
   exportCfrPcm: exportCfrPcmFromRenderer,
   cancelCfrPcmExport,
+  getCfrExportProgress: () => cfrExportProgress,
   pathExists,
   downloadMediaUrl,
   fileTypeFromFile,

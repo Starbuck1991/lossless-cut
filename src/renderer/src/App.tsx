@@ -1097,8 +1097,39 @@ function App() {
     const cancel = () => { void mainApi.cancelCfrPcmExport().catch(console.error); };
     controller.signal.addEventListener('abort', cancel, { once: true });
     setExportConfirmOpen(false);
-    setWorking({ text: spanish ? 'Exportando CFR sin recodificar' : 'Exporting CFR without re-encoding', abortController: controller });
-    setProgress(undefined);
+    setWorking({ text: spanish ? 'Preparando exportación CFR' : 'Preparing CFR export', abortController: controller });
+    setProgress(0);
+    let active = true;
+    let polling = false;
+    let lastPhase: string | undefined;
+    const phaseLabels = {
+      metadata: ['Leyendo metadatos', 'Reading metadata'],
+      scanVideo: ['Analizando vídeo', 'Scanning video'],
+      scanAudio: ['Analizando audio', 'Scanning audio'],
+      plan: ['Planificando cortes', 'Planning cuts'],
+      split: ['Cortando vídeo sin recodificar', 'Cutting video without re-encoding'],
+      checkParts: ['Verificando segmentos de vídeo', 'Verifying video segments'],
+      copyAudio: ['Extrayendo audio PCM', 'Extracting PCM audio'],
+      mux: ['Uniendo segmentos y multiplexando', 'Merging segments and multiplexing'],
+      verifyVideo: ['Verificando vídeo final', 'Verifying final video'],
+      verifyAudio: ['Verificando continuidad del audio', 'Verifying audio continuity'],
+      hashAudio: ['Verificando SHA-256 del audio', 'Verifying audio SHA-256'],
+      publish: ['Guardando archivo verificado', 'Saving verified file'],
+      cleanup: ['Eliminando archivos temporales', 'Removing temporary files'],
+    };
+    const interval = setInterval(() => {
+      if (polling || !active) return;
+      polling = true;
+      void mainApi.getCfrExportProgress().then((progress) => {
+        if (!active || progress == null) return;
+        if (progress.phase !== lastPhase) {
+          lastPhase = progress.phase;
+          const text = phaseLabels[progress.phase][spanish ? 0 : 1] + (progress.approximate ? (spanish ? ' (aprox.)' : ' (approx.)') : '');
+          setWorking({ text, abortController: controller });
+        }
+        setProgress(progress.fraction);
+      }).catch(console.error).finally(() => { polling = false; });
+    }, 200);
     emitEvent({ eventName: 'export-start', path: filePath });
     try {
       const generated = willMerge
@@ -1140,6 +1171,8 @@ function App() {
       }
       return { handled: true };
     } finally {
+      active = false;
+      clearInterval(interval);
       controller.signal.removeEventListener('abort', cancel);
       setWorking(undefined);
       setProgress(undefined);
