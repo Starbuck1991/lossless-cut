@@ -60,6 +60,30 @@ try {
   const vfrOutput = join(dir, 'vfr-edited.mov');
   await assert.rejects(exportCfrPcm({ input: vfrInput, output: vfrOutput, segments: [{ start: 0.1, end: 0.8 }], verifyHashes: true, tools }), CfrIncompatibleError);
   await assert.rejects(stat(vfrOutput), { code: 'ENOENT' });
+  for (const [rate, sampleRate, audioFormat, channels, inputExt, outputExt, codec] of [
+    [25, 44100, 's16le', 1, 'mov', 'mp4', 'libx264'],
+    [30, 48000, 's32le', 2, 'mp4', 'mov', 'libx264'],
+    [50, 48000, 's24le', 6, 'mov', 'mkv', 'libx265'],
+    [60, 48000, 's24le', 2, 'mkv', 'mov', 'libx264'],
+    [25, 48000, 's16be', 2, 'mkv', 'mp4', 'libx264'],
+  ] as const) {
+    const source = join(dir, 'source-' + rate + '-' + inputExt + '-' + audioFormat + '.' + inputExt);
+    const dest = join(dir, 'result-' + rate + '-' + outputExt + '-' + audioFormat + '.' + outputExt);
+    const codecOptions = codec === 'libx264'
+      ? ['-x264-params', 'keyint=' + rate + ':min-keyint=' + rate + ':scenecut=0:open-gop=0:bframes=2']
+      : ['-x265-params', 'keyint=' + rate + ':min-keyint=' + rate + ':scenecut=0:open-gop=0:bframes=2:pools=1:frame-threads=1'];
+    await ffmpeg(['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=128x72:rate=' + rate + ':duration=4', '-f', 'lavfi', '-i', 'sine=frequency=997:sample_rate=' + sampleRate + ':duration=4', '-c:v', codec, '-preset', 'ultrafast', ...codecOptions, '-c:a', 'pcm_' + audioFormat, '-ac', String(channels), ...(inputExt === 'mkv' ? [] : ['-video_track_timescale', '60000', '-movie_timescale', '60000']), source]);
+    const raw = async (path: string) => Buffer.from((await ffmpeg(['-v', 'error', '-i', path, '-map', '0:a:0', '-c', 'copy', '-f', audioFormat, '-'])).stdout);
+    const expectedFrames = await frames(source);
+    const expectedPcm = await raw(source);
+    const bytes = sampleRate * channels * Number(audioFormat.slice(1, 3)) / 8;
+    const result = await exportCfrPcm({ input: source, output: dest, segments: [{ start: .2, end: .8 }, { start: 2.2, end: 2.8 }], verifyHashes: true, tools });
+    assert.equal(result.fps, rate);
+    assert.equal(result.frames, rate * 2);
+    assert.deepEqual(await frames(dest), [...expectedFrames.slice(0, rate), ...expectedFrames.slice(rate * 2, rate * 3)]);
+    assert.deepEqual(await raw(dest), Buffer.concat([expectedPcm.subarray(0, bytes), expectedPcm.subarray(2 * bytes, 3 * bytes)]));
+    console.log('Verified', rate, audioFormat, channels, inputExt, '->', outputExt);
+  }
   console.log('CFR/PCM smoke tests passed: decoded frames, original PCM samples, overlaps, file size and VFR rejection.');
 } finally {
   await rm(dir, { recursive: true, force: true });

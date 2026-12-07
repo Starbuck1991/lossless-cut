@@ -2,13 +2,13 @@ import { mkdir, mkdtemp, open, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, extname, join, resolve } from 'node:path';
 
-const fps = 60;
-const sampleRate = 48000;
-const samplesPerFrame = 800;
-const bytesPerSample = 6;
+const containers = ['.mov', '.mp4', '.mkv'];
+const pcmFormats = ['s16le', 's24le', 's32le', 's16be', 's24be', 's32be'];
+type PcmSpec = { format: string, rate: number, channels: number, bytes: number, layout?: string | undefined };
+type Audio = { packets: Packet[], spec: PcmSpec, raw: boolean, samples: number };
 
 type Packet = { pts: number, dts: number, duration: number, size?: string, pos?: string, flags: string, data_hash?: string };
-type Stream = { codec_type: string, codec_name: string, time_base: string, sample_rate?: string, channels?: number, width?: number, height?: number, pix_fmt?: string };
+type Stream = { codec_type: string, codec_name: string, time_base: string, sample_rate?: string, channels?: number, channel_layout?: string, r_frame_rate?: string, width?: number, height?: number, pix_fmt?: string };
 type Probe = { streams: Stream[], packets: Packet[], format: { start_time: string } };
 type Segment = { start: number, end: number };
 type Video = { frames: Packet[], times: number[], origin: number, tick: number, stream: Stream };
@@ -33,11 +33,21 @@ function tick(stream: Stream) {
 
 function readVideo(result: Probe): Video {
   const stream = result.streams[0];
-  check(stream?.codec_name === 'hevc', 'Expected HEVC video.');
+  check(stream != null && ['hevc', 'h264'].includes(stream.codec_name), 'Expected H.264 or HEVC video.');
   const frames = [...result.packets].sort((a, b) => a.pts - b.pts);
   const first = frames[0];
   check(first != null && result.packets[0]?.pts === first.pts && first.flags.includes('K'), 'Video does not start at an independent keyframe.');
-  check(result.packets.every((p, i) => Number.isSafeInteger(p.pts) && Number.isSafeInteger(p.dts) && Number.isSafeInteger(p.duration) && (i === 0 || p.dts > result.packets[i - 1]!.dts)), 'Invalid video timestamps.');
+  // Matroska stores presentation timestamps; ffprobe may omit initial DTS for reordered pictures.
+  let previousDts = -Infinity;
+  let haveDts = false;
+  check(result.packets.every((p) => {
+    if (!Number.isSafeInteger(p.pts) || !Number.isSafeInteger(p.duration)) return false;
+    if (p.dts == null) return !haveDts;
+    if (!Number.isSafeInteger(p.dts) || p.dts <= previousDts) return false;
+    previousDts = p.dts;
+    haveDts = true;
+    return true;
+  }), 'Invalid video timestamps.');
   const unit = tick(stream);
   const times = frames.map((p) => (p.pts - first.pts) * unit);
   check(times.every((t, i) => i === 0 || t > times[i - 1]!), 'Duplicate video PTS.');
@@ -56,7 +66,7 @@ export function outwardBounds(keys: number[], times: number[], segment: Segment)
 
 export class CfrIncompatibleError extends Error {}
 
-function checkCfr(video: Video, start: number, end: number, source = false) {
+function checkCfr(video: Video, start: number, end: number, fps: number, source = false) {
   const requireCfr = (condition: boolean, message: string) => {
     if (!condition && source) throw new CfrIncompatibleError(message);
     check(condition, message);
@@ -68,14 +78,38 @@ function checkCfr(video: Video, start: number, end: number, source = false) {
   requireCfr(Math.abs(video.times[end]! - video.times[start]! - (end - start) / fps) <= tolerance, 'Discontinuity at segment end.');
 }
 
-function readAudio(result: Probe) {
+function readAudio(result: Probe, raw: boolean): Audio {
   const stream = result.streams[0];
-  check(stream?.codec_name === 'pcm_s24le' && Number(stream.sample_rate) === sampleRate && stream.channels === 2 && Math.abs(tick(stream) * sampleRate - 1) < 1e-7, 'Expected stereo 24-bit little-endian PCM at 48 kHz.');
+  const format = stream?.codec_name.replace(/^pcm_/, '') ?? '';
+  const rate = Number(stream?.sample_rate);
+  const channels = stream?.channels ?? 0;
+  check(stream != null && stream.codec_name === 'pcm_' + format && pcmFormats.includes(format) && Number.isSafeInteger(rate) && rate > 0 && Number.isSafeInteger(channels) && channels > 0, 'Unsupported PCM format.');
+  const bytes = Number(format.slice(1, 3)) / 8 * channels;
+  const spec = { format, rate, channels, bytes, layout: stream.channel_layout };
   check(result.packets.length > 0 && result.packets.every((p) => Number.isSafeInteger(p.pts)), 'Missing PCM timestamps.');
-  return [...result.packets].sort((a, b) => a.pts - b.pts);
+  if (!raw) {
+    check(Math.abs(tick(stream) * rate - 1) < 1e-7, 'Expected sample-based PCM time base.');
+    return { packets: [...result.packets].sort((a, b) => a.pts - b.pts), spec, raw, samples: 0 };
+  }
+  // Matroska packet positions refer to EBML blocks, not PCM payload. Demux the
+  // track with stream copy and address it by cumulative sample count. Validate
+  // the original packet timestamps within their quantization precision first.
+  const unit = tick(stream);
+  const origin = Math.round(result.packets[0]!.pts * unit * rate);
+  let samples = 0;
+  const packets = result.packets.map((p) => {
+    const size = Number(p.size);
+    check(Number.isSafeInteger(size) && size > 0 && size % bytes === 0 && !p.flags.includes('D'), 'Invalid Matroska PCM packet.');
+    const duration = size / bytes;
+    check(Math.abs(p.pts * unit * rate - (origin + samples)) <= unit * rate + 0.001, 'Matroska PCM timestamp gap or overlap.');
+    const packet = { ...p, pts: origin + samples, duration, pos: String(samples * bytes) };
+    samples += duration;
+    return packet;
+  });
+  return { packets, spec, raw, samples };
 }
 
-function planAudio(packets: Packet[], start: number, end: number, fileSize: number): AudioRange[] {
+function planAudio(packets: Packet[], start: number, end: number, fileSize: number, bytesPerSample: number): AudioRange[] {
   const ranges: AudioRange[] = [];
   let cursor = start;
   for (const p of packets) {
@@ -95,16 +129,20 @@ function planAudio(packets: Packet[], start: number, end: number, fileSize: numb
   return ranges;
 }
 
-function compareVideo(actual: Video, expected: Packet[], hashes: boolean) {
+function compareVideo(actual: Video, expected: Packet[], hashes: boolean, fps: number) {
   check(actual.frames.length === expected.length && Math.abs(actual.origin) < 0.00001, 'Unexpected video count or start time.');
-  checkCfr(actual, 0, expected.length);
+  checkCfr(actual, 0, expected.length, fps);
   if (hashes) check(actual.frames.every((p, i) => p.data_hash != null && p.data_hash === expected[i]?.data_hash), 'Video packet SHA-256 mismatch.');
 }
 
 export async function exportCfrPcm({ input, output, segments, verifyHashes = false, signal, tools, onProgress }: {
   input: string, output: string, segments: Segment[], verifyHashes?: boolean, signal?: AbortSignal, tools: Tools, onProgress?: (progress: CfrProgress) => void,
 }) {
-  check(extname(input).toLowerCase() === '.mov' && extname(output).toLowerCase() === '.mov' && resolve(input) !== resolve(output), 'Only distinct MOV input/output paths are supported.');
+  const sourceExt = extname(input).toLowerCase();
+  const outputExt = extname(output).toLowerCase();
+  check(containers.includes(sourceExt) && containers.includes(outputExt) && resolve(input) !== resolve(output), 'Expected distinct MOV, MP4 or MKV paths.');
+  const sourceMkv = sourceExt === '.mkv';
+  const outputMkv = outputExt === '.mkv';
   check(segments.length > 0, 'No selected segments.');
   const source = resolve(input);
   const destination = resolve(output);
@@ -125,8 +163,8 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
     signal?.throwIfAborted();
     return JSON.parse(new TextDecoder().decode(result)) as Probe;
   };
-  const videoProbe = async (path: string, report?: Report) => readVideo(await probe(['-select_streams', 'v:0', '-show_streams', '-show_packets', '-show_entries', 'stream=codec_name,time_base,width,height,pix_fmt:packet=pts,dts,duration,flags,data_hash,pos', ...(verifyHashes ? ['-show_data_hash', 'sha256'] : []), path], report == null ? undefined : { fileSize: (await stat(path)).size, report }));
-  const audioProbe = async (path: string, report?: Report) => readAudio(await probe(['-select_streams', 'a:0', '-show_streams', '-show_packets', '-show_entries', 'stream=codec_name,sample_rate,channels,time_base:packet=pts,duration,size,flags,pos', path], report == null ? undefined : { fileSize: (await stat(path)).size, report }));
+  const videoProbe = async (path: string, report?: Report) => readVideo(await probe(['-select_streams', 'v:0', '-show_streams', '-show_packets', '-show_entries', 'stream=codec_name,time_base,width,height,pix_fmt,r_frame_rate:packet=pts,dts,duration,flags,data_hash,pos', ...(verifyHashes ? ['-show_data_hash', 'sha256'] : []), path], report == null ? undefined : { fileSize: (await stat(path)).size, report }));
+  const audioProbe = async (path: string, report?: Report) => readAudio(await probe(['-select_streams', 'a:0', '-show_streams', '-show_packets', '-show_entries', 'stream=codec_name,sample_rate,channels,channel_layout,time_base:packet=pts,duration,size,flags,pos', path], report == null ? undefined : { fileSize: (await stat(path)).size, report }), extname(path).toLowerCase() === '.mkv');
   const ff = async (args: string[], duration: number, report: Report) => {
     signal?.throwIfAborted();
     await tools.ffmpeg(['-hide_banner', '-nostdin', '-v', 'warning', '-xerror', '-n', ...args], { duration, report });
@@ -147,15 +185,31 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
   check(Math.abs(video.origin - Number(metadata.format.start_time)) < 0.00001, 'Unsupported container time origin.');
   const keys = video.frames.flatMap((p, i) => p.flags.includes('K') ? [i] : []);
   keys.push(video.frames.length);
-  const plans = segments.map((segment, i) => {
-    const { start, end } = outwardBounds(keys, video.times, segment);
-    checkCfr(video, start, end, true);
-    const from = (video.origin + video.times[start]!) * sampleRate;
-    const to = (video.origin + video.times[end]!) * sampleRate;
+  const cuts = segments.map((segment) => outwardBounds(keys, video.times, segment));
+  const longest = cuts.reduce((a, b) => a.end - a.start >= b.end - b.start ? a : b);
+  const observed = (longest.end - longest.start) / (video.times[longest.end]! - video.times[longest.start]!);
+  const nominal = video.stream.r_frame_rate?.split('/').map(Number);
+  const hint = nominal?.length === 2 ? nominal[0]! / nominal[1]! : NaN;
+  // Metadata is only a hint: the selected intervals must independently pass CFR validation.
+  const fps = Number.isInteger(hint) && Math.abs(hint - observed) < 0.5 ? hint : Math.round(observed);
+  if (!Number.isSafeInteger(fps) || fps < 1 || fps > 1000 || (Number.isFinite(hint) && !Number.isInteger(hint) && Math.abs(hint - observed) < 0.05)) throw new CfrIncompatibleError('Only integer CFR rates are supported.');
+  const { rate: sampleRate, bytes: bytesPerSample } = audio.spec;
+  // Reject fractional sample boundaries rather than introducing cumulative drift.
+  const samplesPerFrame = sampleRate / fps;
+  if (!Number.isInteger(samplesPerFrame)) throw new CfrIncompatibleError('PCM sample rate is not an integer multiple of frame rate.');
+  const timescale = 60000 % fps === 0 ? 60000 : fps * 1000;
+  const videoTag = video.stream.codec_name === 'h264' ? 'avc1' : 'hvc1';
+  const rawArgs = ['-f', audio.spec.format, '-ar', String(sampleRate), '-ac', String(audio.spec.channels), ...(audio.spec.layout != null && audio.spec.layout !== 'unknown' ? ['-channel_layout', audio.spec.layout] : [])];
+  const plans = cuts.map(({ start, end }, i) => {
+    checkCfr(video, start, end, fps, true);
+    // MKV timestamps are quantized; derive the exact frame-grid boundaries
+    // relative to the source origin, not the rounded millisecond values.
+    const from = (video.origin + (sourceMkv ? Math.round(video.times[start]! * fps) / fps : video.times[start]!)) * sampleRate;
+    const to = (video.origin + (sourceMkv ? Math.round(video.times[end]! * fps) / fps : video.times[end]!)) * sampleRate;
     const first = Math.round(from);
     const last = Math.round(to);
     check(Math.abs(from - first) < 0.001 && Math.abs(to - last) < 0.001 && last - first === (end - start) * samplesPerFrame, 'Video does not align with PCM sample grid.');
-    const ranges = planAudio(audio, first, last, sourceSize);
+    const ranges = planAudio(audio.packets, first, last, audio.raw ? audio.samples * bytesPerSample : sourceSize, bytesPerSample);
     planProgress((i + 1) / segments.length);
     return { start, end, ranges };
   });
@@ -166,11 +220,21 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
   const work = await mkdtemp(join(dirname(destination), '.llc-cfr-'));
   const partName = (i: number) => 'part' + String(i).padStart(5, '0') + '.mov';
   const pcmPath = join(work, 'audio.pcm');
-  const candidate = join(work, 'result.mov');
+  const candidate = join(work, 'result' + outputExt);
   try {
     const splitProgress = phase('split');
-    const splitTimes = bounds.slice(1, -1).map((i) => video.times[i]!.toFixed(9));
-    await ff(['-copyts', '-start_at_zero', '-i', source, '-map', '0:v:0', '-c', 'copy', '-map_metadata', '-1', '-map_chapters', '-1', '-avoid_negative_ts', 'disabled', '-f', 'segment', '-reset_timestamps', '1', '-segment_format', 'mov', '-segment_format_options', 'video_track_timescale=60000:movie_timescale=60000:avoid_negative_ts=disabled', '-segment_time_delta', '0.001', ...(splitTimes.length ? ['-segment_times', splitTimes.join(',')] : ['-segment_time', String(video.times.at(-1)! + 1)]), join(work, 'part%05d.mov')], video.times.at(-1)!, splitProgress);
+    let videoSource = source;
+    if (sourceMkv) {
+      // Normalize only the timestamp quantization of a proven CFR frame grid.
+      // No encoded video payload is modified; packet hashes are checked later.
+      checkCfr(video, 0, video.frames.length, fps, true);
+      videoSource = join(work, 'normalized-video.mov');
+      const ticksPerFrame = timescale / fps;
+      const bsf = 'setts=pts=round(PTS*TB*' + fps + ')*' + ticksPerFrame + ':dts=round(DTS*TB*' + fps + ')*' + ticksPerFrame + ':duration=' + ticksPerFrame + ':time_base=1/' + timescale;
+      await ff(['-copyts', '-start_at_zero', '-i', source, '-map', '0:v:0', '-c', 'copy', '-bsf:v', bsf, '-tag:v', videoTag, '-video_track_timescale', String(timescale), '-movie_timescale', String(timescale), '-avoid_negative_ts', 'disabled', videoSource], video.frames.length / fps, (p) => splitProgress(p / 2));
+    }
+    const splitTimes = bounds.slice(1, -1).map((i) => (sourceMkv ? i / fps : video.times[i]!).toFixed(9));
+    await ff(['-copyts', '-start_at_zero', '-i', videoSource, '-map', '0:v:0', '-c', 'copy', '-map_metadata', '-1', '-map_chapters', '-1', '-avoid_negative_ts', 'disabled', '-f', 'segment', '-reset_timestamps', '1', '-segment_format', 'mov', '-segment_format_options', 'video_track_timescale=' + timescale + ':movie_timescale=' + timescale + ':avoid_negative_ts=disabled', '-segment_time_delta', '0.001', ...(splitTimes.length ? ['-segment_times', splitTimes.join(',')] : ['-segment_time', String(video.times.at(-1)! + 1)]), join(work, 'part%05d.mov')], video.times.at(-1)!, (p) => splitProgress(sourceMkv ? (1 + p) / 2 : p));
     splitProgress(1);
     const partsProgress = phase('checkParts', true);
     const lines = ['ffconcat version 1.0'];
@@ -187,7 +251,7 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
         const first = bounds[i]!;
         const last = bounds[i + 1]!;
         if (!checked.has(i)) {
-          compareVideo(await videoProbe(join(work, partName(i)), (fraction) => partsProgress((verifiedFrames + fraction * (last - first)) / uniqueFrames)), video.frames.slice(first, last), verifyHashes);
+          compareVideo(await videoProbe(join(work, partName(i)), (fraction) => partsProgress((verifiedFrames + fraction * (last - first)) / uniqueFrames)), video.frames.slice(first, last), verifyHashes, fps);
           checked.add(i);
           verifiedFrames += last - first;
           partsProgress(verifiedFrames / uniqueFrames);
@@ -206,7 +270,13 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
     const audioProgress = phase('copyAudio');
     const totalAudioBytes = totalFrames * samplesPerFrame * bytesPerSample;
     const hash = createHash('sha256');
-    const src = await open(source, 'r');
+    let audioSource = source;
+    if (audio.raw) {
+      audioSource = join(work, 'source.pcm');
+      await ff(['-i', source, '-map', '0:a:0', '-c', 'copy', '-f', audio.spec.format, audioSource], video.times.at(-1)!, (p) => audioProgress(p / 2));
+      check((await stat(audioSource)).size === audio.samples * bytesPerSample, 'Unexpected demuxed PCM size.');
+    }
+    const src = await open(audioSource, 'r');
     try {
       const dst = await open(pcmPath, 'wx');
       try {
@@ -224,7 +294,7 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
               if (verifyHashes) hash.update(buffer.subarray(0, bytesRead));
               done += bytesRead;
               written += bytesRead;
-              audioProgress(written / totalAudioBytes);
+              audioProgress(audio.raw ? (1 + written / totalAudioBytes) / 2 : written / totalAudioBytes);
             }
           }
         }
@@ -234,24 +304,32 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
 
     audioProgress(1);
     const muxProgress = phase('mux');
-    await ff(['-f', 'concat', '-safe', '1', '-i', concatPath, '-f', 's24le', '-ar', String(sampleRate), '-ac', '2', '-i', pcmPath, '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', '-tag:v', 'hvc1', '-video_track_timescale', '60000', '-movie_timescale', '60000', '-avoid_negative_ts', 'disabled', candidate], totalFrames / fps, muxProgress);
+    await ff(['-f', 'concat', '-safe', '1', '-auto_convert', '0', '-i', concatPath, ...rawArgs, '-i', pcmPath, '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', ...(outputMkv ? [] : ['-tag:v', videoTag, '-video_track_timescale', String(timescale), '-movie_timescale', String(timescale)]), '-avoid_negative_ts', 'disabled', candidate], totalFrames / fps, muxProgress);
     muxProgress(1);
     const verifyVideo = phase('verifyVideo', true);
     const actual = await videoProbe(candidate, verifyVideo);
-    compareVideo(actual, plans.flatMap((p) => video.frames.slice(p.start, p.end)), verifyHashes);
+    compareVideo(actual, plans.flatMap((p) => video.frames.slice(p.start, p.end)), verifyHashes, fps);
+    check(actual.stream.codec_name === video.stream.codec_name, 'Video codec changed.');
     check(actual.stream.width === video.stream.width && actual.stream.height === video.stream.height && actual.stream.pix_fmt === video.stream.pix_fmt, 'Output video format differs from source.');
     verifyVideo(1);
     const verifyAudio = phase('verifyAudio', true);
     const actualAudio = await audioProbe(candidate, verifyAudio);
     const outputSize = (await stat(candidate)).size;
     const samples = totalFrames * samplesPerFrame;
-    const actualRanges = planAudio(actualAudio, 0, samples, outputSize);
-    check(actualAudio[0]?.pts === 0 && actualAudio.at(-1)!.pts + actualAudio.at(-1)!.duration === samples, 'Unexpected final audio duration or start.');
+    check(actualAudio.spec.format === audio.spec.format && actualAudio.spec.rate === sampleRate && actualAudio.spec.channels === audio.spec.channels && (audio.spec.layout == null || audio.spec.layout === 'unknown' || actualAudio.spec.layout === audio.spec.layout), 'PCM format or channel layout changed.');
+    const actualRanges = planAudio(actualAudio.packets, 0, samples, actualAudio.raw ? actualAudio.samples * bytesPerSample : outputSize, bytesPerSample);
+    check(actualAudio.packets[0]?.pts === 0 && actualAudio.packets.at(-1)!.pts + actualAudio.packets.at(-1)!.duration === samples, 'Unexpected final audio duration or start.');
     verifyAudio(1);
     if (verifyHashes) {
       const hashProgress = phase('hashAudio');
       let hashedBytes = 0;
-      const file = await open(candidate, 'r');
+      let hashSource = candidate;
+      if (actualAudio.raw) {
+        hashSource = join(work, 'verified-audio.pcm');
+        await ff(['-i', candidate, '-map', '0:a:0', '-c', 'copy', '-f', audio.spec.format, hashSource], totalFrames / fps, (p) => hashProgress(p / 2));
+        check((await stat(hashSource)).size === totalAudioBytes, 'Unexpected final demuxed PCM size.');
+      }
+      const file = await open(hashSource, 'r');
       const outputHash = createHash('sha256');
       try {
         const buffer = Buffer.alloc(1024 * 1024);
@@ -263,7 +341,7 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
             outputHash.update(buffer.subarray(0, bytesRead));
             done += bytesRead;
             hashedBytes += bytesRead;
-            hashProgress(hashedBytes / totalAudioBytes);
+            hashProgress(actualAudio.raw ? (1 + hashedBytes / totalAudioBytes) / 2 : hashedBytes / totalAudioBytes);
           }
         }
       } finally { await file.close(); }
@@ -300,7 +378,7 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
       if (created) await rm(destination, { force: true });
       throw error;
     } finally { await inputFile.close(); }
-    return { frames: totalFrames, duration: totalFrames / fps, overlaps, verifyHashes };
+    return { frames: totalFrames, fps, duration: totalFrames / fps, overlaps, verifyHashes };
   } finally {
     phase('cleanup', false, false);
     await rm(work, { recursive: true, force: true });

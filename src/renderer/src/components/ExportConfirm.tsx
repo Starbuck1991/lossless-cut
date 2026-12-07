@@ -661,8 +661,8 @@ function ExportConfirm({
                 </td>
                 <td>
                   <HelpIcon onClick={() => showHelpText({ text: i18n.language.toLowerCase().startsWith('es')
-                    ? 'Conserva CFR de 60 FPS sin recodificar en MOV HEVC con PCM estéreo de 24 bits/48 kHz. Amplía ambos extremos a fotogramas clave y verifica SHA-256. Si no es compatible, utiliza el corte original. Si falla la verificación de la exportación CFR, se detiene.'
-                    : 'Preserves 60 FPS CFR without re-encoding in MOV HEVC with stereo 24-bit/48 kHz PCM. Expands both boundaries to keyframes and verifies SHA-256. Incompatible inputs use standard cutting. CFR output verification failures stop the export.' })} />
+                    ? 'Conserva CFR entero sin recodificar en MOV, MP4 y MKV con H.264 o HEVC y PCM de 16, 24 o 32 bits, cuando las marcas de tiempo y la frecuencia de muestreo son compatibles. Amplía ambos extremos a fotogramas clave y verifica SHA-256. Si no es compatible, utiliza el corte original. Si falla la verificación de la exportación CFR, se detiene.'
+                    : 'Preserves integer CFR without re-encoding in MOV, MP4 and MKV with H.264 or HEVC and 16-, 24- or 32-bit PCM, when timestamps and sample rate are compatible. Expands both boundaries to keyframes and verifies SHA-256. Incompatible inputs use standard cutting. CFR output verification failures stop the export.' })} />
                 </td>
               </AnimatedTr>
 

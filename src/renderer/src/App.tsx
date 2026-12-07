@@ -1067,10 +1067,10 @@ function App() {
   function cfrRequire(reasons: string[], condition: boolean, spanish: string, english: string) {
     if (!condition) reasons.push(cfrSpanish ? spanish : english);
   }
-  cfrRequire(cfrSourceReasons, filePath?.toLowerCase().endsWith('.mov') === true, 'El archivo original debe ser MOV.', 'The source file must be MOV.');
+  cfrRequire(cfrSourceReasons, filePath != null && /\.(mov|mp4|mkv)$/i.test(filePath), 'El archivo original debe ser MOV, MP4 o MKV.', 'The source file must be MOV, MP4 or MKV.');
   cfrRequire(cfrSourceReasons, mainStreams.length === 2, 'El original debe contener exactamente dos pistas. Detectadas: ' + mainStreams.length, 'The source must contain exactly two tracks. Detected: ' + mainStreams.length);
-  cfrRequire(cfrSourceReasons, mainStreams.some((s) => s.codec_type === 'video' && s.codec_name === 'hevc'), 'Se necesita una pista de vídeo HEVC.', 'A HEVC video track is required.');
-  cfrRequire(cfrSourceReasons, mainStreams.some((s) => s.codec_type === 'audio' && s.codec_name === 'pcm_s24le' && Number(s.sample_rate) === 48000 && s.channels === 2), 'Se necesita audio PCM s24le estéreo de 48 kHz.', 'Stereo PCM s24le audio at 48 kHz is required.');
+  cfrRequire(cfrSourceReasons, mainStreams.some((s) => s.codec_type === 'video' && ['hevc', 'h264'].includes(s.codec_name)), 'Se necesita vídeo H.264 o HEVC.', 'H.264 or HEVC video is required.');
+  cfrRequire(cfrSourceReasons, mainStreams.some((s) => s.codec_type === 'audio' && /^pcm_s(16|24|32)(le|be)$/.test(s.codec_name)), 'Se necesita audio PCM entero de 16, 24 o 32 bits.', '16-, 24- or 32-bit integer PCM audio is required.');
   // Do not infer CFR from r_frame_rate or avg_frame_rate: packet timestamps
   // inside the retained intervals are authoritative, even if discarded material is VFR.
   cfrRequire(cfrOptionReasons, filePath != null && outputDir != null, 'Abre un archivo y selecciona un directorio de salida.', 'Open a file and select an output directory.');
@@ -1080,7 +1080,7 @@ function App() {
   cfrRequire(cfrOptionReasons, !isRotationSet, 'Restablece la rotación del vídeo.', 'Reset video rotation.');
   cfrRequire(cfrOptionReasons, !haveInvalidSegs && segmentsToExport.length > 0, 'Selecciona al menos un segmento válido.', 'Select at least one valid segment.');
   cfrRequire(cfrOptionReasons, copyFileStreams.filter((s) => s.streamIds.length > 0).length === 1 && copyFileStreams.some((s) => s.path === filePath && s.streamIds.length === 2), 'Selecciona las dos pistas originales, sin pistas externas.', 'Select both original tracks, with no external tracks.');
-  cfrRequire(cfrOptionReasons, fileFormat === 'mov', 'Selecciona MOV como formato de salida.', 'Select MOV as the output format.');
+  cfrRequire(cfrOptionReasons, fileFormat != null && ['mov', 'mp4', 'matroska'].includes(fileFormat), 'Selecciona MOV, MP4 o MKV como formato de salida.', 'Select MOV, MP4 or MKV as the output format.');
   cfrRequire(cfrOptionReasons, segmentsToExport.length === 1 || (willMerge && autoDeleteMergedSegments), 'Para varios segmentos, selecciona unir segmentos y eliminar los archivos intermedios.', 'For multiple segments, select merge and delete intermediate files.');
   cfrRequire(cfrOptionReasons, !segmentsToChapters && !((mainFileChapters?.length ?? 0) > 0 && preserveChapters), 'La exportación de capítulos no es compatible con este método.', 'Chapter export is not supported by this method.');
   cfrRequire(cfrOptionReasons, paramsByFile.size === 0, 'Las modificaciones personalizadas de pistas no son compatibles con este método.', 'Custom track changes are not supported by this method.');
@@ -1138,14 +1138,14 @@ function App() {
       const fileName = generated.fileNames[0];
       invariant(fileName != null);
       const output = getOutPath({ customOutDir, filePath, fileName });
-      if (!output.toLowerCase().endsWith('.mov')) throw new UserFacingError(spanish ? 'La extensión del archivo de salida debe ser MOV.' : 'The output file extension must be MOV.');
+      if (!/\.(mov|mp4|mkv)$/i.test(output)) throw new UserFacingError(spanish ? 'La extensión del archivo de salida debe ser MOV, MP4 o MKV.' : 'The output file extension must be MOV, MP4 or MKV.');
       const result = await mainApi.exportCfrPcm({
         input: filePath,
         output,
         segments: segmentsToExport.map(({ start, end }) => ({ start, end })),
       });
       if (result.status === 'incompatible') {
-        return { handled: false, reason: (spanish ? 'No se aplicó Preservar CFR: los intervalos seleccionados no son CFR de 60 FPS. ' : 'Preserve CFR was not applied: selected intervals are not 60 FPS CFR. ') + result.reason };
+        return { handled: false, reason: (spanish ? 'No se aplicó Preservar CFR: el material seleccionado no es compatible. ' : 'Preserve CFR was not applied: selected material is incompatible. ') + result.reason };
       }
       const warnings = result.overlaps
         ? [spanish ? 'Los cortes ampliados se solapan: puede repetirse contenido.' : 'Expanded cuts overlap: content may repeat.']
@@ -1153,8 +1153,8 @@ function App() {
       if (generated.problems.error != null) warnings.push(generated.problems.error);
       if (preserveMovData || preserveMetadataOnMerge) warnings.push(spanish ? 'La exportación CFR no aplica las opciones adicionales de conservación de metadatos MOV.' : 'CFR export does not apply the additional MOV metadata preservation settings.');
       const notices = [spanish
-        ? 'CFR de 60 FPS y audio PCM verificados. Los SHA-256 de los paquetes de video y de las muestras de audio coinciden con el original.'
-        : 'Verified 60 FPS CFR and PCM audio. Video packet and audio sample SHA-256 hashes match the source.'];
+        ? 'CFR de ' + result.fps + ' FPS y audio PCM verificados. Los SHA-256 de los paquetes de video y de las muestras de audio coinciden con el original.'
+        : 'Verified ' + result.fps + ' FPS CFR and PCM audio. Video packet and audio sample SHA-256 hashes match the source.'];
       if (!hideAllNotifications) {
         showOsNotification(i18n.t('Export finished'));
         openCutFinishedDialog({ filePath: output, warnings, notices });
