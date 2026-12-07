@@ -36,3 +36,63 @@ jobs:
           path: dist/*.zip
           if-no-files-found: error
           retention-days: 30
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.event.head_commit.message == 'Merge upstream LosslessCut 3.70.3 into CFR edition'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Publish CFR 3.70.3-CFR.1 after successful tests and build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag='v3.70.3-cfr.1'
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to replace it."
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/cfr-release"
+          gh run download "$GITHUB_RUN_ID" --name LosslessCut-CFR-Windows-x64 --dir "$RUNNER_TEMP/cfr-release"
+          mapfile -t assets < <(find "$RUNNER_TEMP/cfr-release" -type f -name '*.zip')
+          if [ "${#assets[@]}" -ne 1 ]; then
+            echo "Expected exactly one verified portable ZIP"
+            exit 1
+          fi
+          asset="$RUNNER_TEMP/LosslessCut-CFR-3.70.3-CFR.1-Windows-x64.zip"
+          mv "${assets[0]}" "$asset"
+          cat > "$RUNNER_TEMP/cfr-notes.md" <<'RELEASE_NOTES'
+          # LosslessCut CFR Edition 3.70.3-CFR.1
+          
+          ## Español
+          
+          Actualización del fork a LosslessCut 3.70.3. Integra los 11 commits pendientes del proyecto original, sin alterar el motor CFR ni su interfaz. Mantiene la opción **Preservar CFR (si aplica)** y todas las verificaciones sin recodificación de la versión anterior.
+          
+          ## English
+          
+          Updates the fork to upstream LosslessCut 3.70.3, integrating the 11 pending upstream commits without changing the CFR engine or its interface. Retains **Preserve CFR (if applicable)** and all lossless verification checks from the previous release.
+          
+          ### Upstream 3.70.3 release notes
+          
+          - (Microsoft Store) Fix Help > Configuration file and Help > Log file showing an error instead of opening the file
+          
+          ### Compatibility / Compatibilidad
+          
+          Experimental / Experimental: MOV, MP4, MKV; H.264, HEVC; 16/24/32-bit integer PCM; integer CFR where sample rate is divisible by frame rate; one video and one audio track. Keyframe-aligned cuts may retain extra frames. Not all combinations have been tested. Fractional frame rates and compressed audio are not supported by the CFR engine.
+          
+          Extrae todo el ZIP en una carpeta y ejecuta LosslessCut.exe. No mezcles archivos de compilaciones diferentes.
+          
+          Extract the entire ZIP into a folder and launch LosslessCut.exe. Do not mix files from different builds.
+          
+          Unsigned Windows x64 portable build / Compilación portable sin firma para Windows x64. Unofficial experimental fork / Fork experimental no oficial.
+          
+          [Technical details / Detalles técnicos](https://github.com/Starbuck1991/lossless-cut/blob/lossless-cfr-pcm/CFR-EXPORT.md)
+          [Previous release / Versión anterior](https://github.com/Starbuck1991/lossless-cut/releases/tag/v3.70.2-cfr.1)
+          RELEASE_NOTES
+          printf '\n[Verified build and tests](https://github.com/%s/actions/runs/%s)\n\nCommit: `%s`\n' "$GH_REPO" "$GITHUB_RUN_ID" "$GITHUB_SHA" >> "$RUNNER_TEMP/cfr-notes.md"
+          gh release create "$tag" "$asset" --target "$GITHUB_SHA" --title "LosslessCut CFR Edition 3.70.3-CFR.1" --prerelease --notes-file "$RUNNER_TEMP/cfr-notes.md"
