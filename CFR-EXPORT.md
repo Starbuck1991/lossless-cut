@@ -11,3 +11,5 @@ The normal progress dialog reports the current CFR phase and its percentage, res
 Some containers omit channel-layout metadata for PCM. The engine allows this only for canonical source layouts and reports it as a warning; sample bytes, channel count, sample rate and PCM codec remain verified. Noncanonical known layouts cannot silently be discarded.
 
 Matroska input video is remuxed to a high-resolution MOV time base before normalizing packet timestamps on that same time base. The normalized intermediate is verified against the source before splitting; no video encoding is performed.
+
+Temporary files are written directly in the selected output directory, using a unique per-export prefix, and removed individually on success, cancellation or failure. No temporary subdirectory is created. Existing unrelated files are not removed. Explicit subdirectories requested through filename templates are still supported.

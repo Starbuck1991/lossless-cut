@@ -1,5 +1,5 @@
-import { mkdir, mkdtemp, open, rm, stat, writeFile } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
+import { mkdir, open, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import { dirname, extname, join, parse, resolve } from 'node:path';
 
 const containers = ['.mov', '.mp4', '.mkv'];
@@ -228,11 +228,23 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
   const overlaps = plans.some((p, i) => i > 0 && p.start < plans[i - 1]!.end);
   const bounds = [...new Set([0, video.frames.length, ...plans.flatMap((p) => [p.start, p.end])])].sort((a, b) => a - b);
   const totalFrames = plans.reduce((sum, p) => sum + p.end - p.start, 0);
-  await ensureCfrOutputDirectory(dirname(destination));
-  const work = await mkdtemp(join(dirname(destination), '.llc-cfr-'));
-  const partName = (i: number) => 'part' + String(i).padStart(5, '0') + '.mov';
-  const pcmPath = join(work, 'audio.pcm');
-  const candidate = join(work, 'result' + outputExt);
+  const outputDir = dirname(destination);
+  await ensureCfrOutputDirectory(outputDir);
+  // Like the standard exporter, keep intermediate files in the chosen
+  // destination directory. A unique prefix isolates each export.
+  const prefix = 'llc-cfr-' + randomUUID() + '-';
+  const existing = await readdir(outputDir);
+  check(!existing.some((name) => name.toLowerCase().startsWith(prefix)), 'Temporary filename collision.');
+  const temporary = new Set<string>();
+  const tempPath = (name: string) => {
+    const path = join(outputDir, prefix + name);
+    temporary.add(path);
+    return path;
+  };
+  const partName = (i: number) => prefix + 'part' + String(i).padStart(5, '0') + '.mov';
+  const partPattern = new RegExp('^' + prefix + 'part[0-9]+[.]mov$');
+  const pcmPath = tempPath('audio.pcm');
+  const candidate = tempPath('result' + outputExt);
   try {
     const splitProgress = phase('split');
     let videoSource = source;
@@ -242,8 +254,8 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
       checkCfr(video, 0, video.frames.length, fps, true);
       // Establish the MOV time base before applying setts. Changing the
       // time base and timestamps together is not reliable across FFmpeg versions.
-      const remuxed = join(work, 'remuxed-video.mov');
-      videoSource = join(work, 'normalized-video.mov');
+      const remuxed = tempPath('remuxed-video.mov');
+      videoSource = tempPath('normalized-video.mov');
       const movArgs = ['-tag:v', videoTag, '-video_track_timescale', String(timescale), '-movie_timescale', String(timescale), '-avoid_negative_ts', 'disabled'];
       await ff(['-copyts', '-start_at_zero', '-i', source, '-map', '0:v:0', '-c', 'copy', ...movArgs, remuxed], video.frames.length / fps, (p) => splitProgress(p / 4));
       const bsf = 'setts=pts=round(PTS*TB*' + fps + ')/(' + fps + '*TB):dts=round(DTS*TB*' + fps + ')/(' + fps + '*TB):duration=1/(' + fps + '*TB)';
@@ -252,7 +264,7 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
       await rm(remuxed, { force: true });
     }
     const splitTimes = bounds.slice(1, -1).map((i) => (sourceMkv ? i / fps : video.times[i]!).toFixed(9));
-    await ff(['-copyts', '-start_at_zero', '-i', videoSource, '-map', '0:v:0', '-c', 'copy', '-map_metadata', '-1', '-map_chapters', '-1', '-avoid_negative_ts', 'disabled', '-f', 'segment', '-reset_timestamps', '1', '-segment_format', 'mov', '-segment_format_options', 'video_track_timescale=' + timescale + ':movie_timescale=' + timescale + ':avoid_negative_ts=disabled', '-segment_time_delta', '0.001', ...(splitTimes.length ? ['-segment_times', splitTimes.join(',')] : ['-segment_time', String(video.times.at(-1)! + 1)]), join(work, 'part%05d.mov')], video.times.at(-1)!, (p) => splitProgress(sourceMkv ? (3 + p) / 4 : p));
+    await ff(['-copyts', '-start_at_zero', '-i', videoSource, '-map', '0:v:0', '-c', 'copy', '-map_metadata', '-1', '-map_chapters', '-1', '-avoid_negative_ts', 'disabled', '-f', 'segment', '-reset_timestamps', '1', '-segment_format', 'mov', '-segment_format_options', 'video_track_timescale=' + timescale + ':movie_timescale=' + timescale + ':avoid_negative_ts=disabled', '-segment_time_delta', '0.001', ...(splitTimes.length ? ['-segment_times', splitTimes.join(',')] : ['-segment_time', String(video.times.at(-1)! + 1)]), join(outputDir, prefix + 'part%05d.mov')], video.times.at(-1)!, (p) => splitProgress(sourceMkv ? (3 + p) / 4 : p));
     splitProgress(1);
     const partsProgress = phase('checkParts', true);
     const lines = ['ffconcat version 1.0'];
@@ -269,7 +281,7 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
         const first = bounds[i]!;
         const last = bounds[i + 1]!;
         if (!checked.has(i)) {
-          compareVideo(await videoProbe(join(work, partName(i)), (fraction) => partsProgress((verifiedFrames + fraction * (last - first)) / uniqueFrames)), video.frames.slice(first, last), verifyHashes, fps);
+          compareVideo(await videoProbe(join(outputDir, partName(i)), (fraction) => partsProgress((verifiedFrames + fraction * (last - first)) / uniqueFrames)), video.frames.slice(first, last), verifyHashes, fps);
           checked.add(i);
           verifiedFrames += last - first;
           partsProgress(verifiedFrames / uniqueFrames);
@@ -282,15 +294,15 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
       }
     }
     check(framesSoFar === totalFrames, 'Unexpected planned frame count.');
-    const concatPath = join(work, 'video.ffconcat');
-    await writeFile(concatPath, lines.join('\n') + '\n');
+    const concatPath = tempPath('video.ffconcat');
+    await writeFile(concatPath, lines.join('\n') + '\n', { flag: 'wx' });
     partsProgress(1);
     const audioProgress = phase('copyAudio');
     const totalAudioBytes = totalFrames * samplesPerFrame * bytesPerSample;
     const hash = createHash('sha256');
     let audioSource = source;
     if (audio.raw) {
-      audioSource = join(work, 'source.pcm');
+      audioSource = tempPath('source.pcm');
       await ff(['-i', source, '-map', '0:a:0', '-c', 'copy', '-f', audio.spec.format, audioSource], video.times.at(-1)!, (p) => audioProgress(p / 2));
       check((await stat(audioSource)).size === audio.samples * bytesPerSample, 'Unexpected demuxed PCM size.');
     }
@@ -353,7 +365,7 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
       let hashedBytes = 0;
       let hashSource = candidate;
       if (actualAudio.raw) {
-        hashSource = join(work, 'verified-audio.pcm');
+        hashSource = tempPath('verified-audio.pcm');
         await ff(['-i', candidate, '-map', '0:a:0', '-c', 'copy', '-f', audio.spec.format, hashSource], totalFrames / fps, (p) => hashProgress(p / 2));
         check((await stat(hashSource)).size === totalAudioBytes, 'Unexpected final demuxed PCM size.');
       }
@@ -409,6 +421,19 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
     return { frames: totalFrames, fps, duration: totalFrames / fps, overlaps, verifyHashes, layoutOmitted };
   } finally {
     phase('cleanup', false, false);
-    await rm(work, { recursive: true, force: true });
+    // Include partial or unexpected numbered segments left by FFmpeg.
+    // Never delete a directory or anything outside this export's prefix.
+    for (const entry of await readdir(outputDir, { withFileTypes: true })) {
+      if (entry.isFile() && partPattern.test(entry.name)) temporary.add(join(outputDir, entry.name));
+    }
+    const cleanupErrors: string[] = [];
+    for (const path of temporary) {
+      try {
+        await rm(path, { force: true, recursive: false });
+      } catch (error) {
+        cleanupErrors.push(path + ': ' + String(error));
+      }
+    }
+    if (cleanupErrors.length > 0) throw new Error('CFR/PCM: Failed to delete temporary files: ' + cleanupErrors.join('; '));
   }
 }

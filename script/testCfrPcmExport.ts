@@ -1,6 +1,6 @@
 // End-to-end smoke test for the OBS profile, using the same FFmpeg as the packaged app.
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, stat, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, parse, resolve } from 'node:path';
 import { execa } from 'execa';
@@ -38,6 +38,12 @@ try {
   assert.equal(sourceFrames.length, 240);
   assert.equal(sourcePcm.length, 4 * 48000 * 6);
   const output = join(dir, 'edited.mov');
+  const unrelated = join(dir, 'llc-cfr-unrelated-part00000.mov');
+  await writeFile(unrelated, 'must survive');
+  const assertNoTemps = async () => {
+    assert.deepEqual((await readdir(dir)).filter((name) => name.startsWith('llc-cfr-') || name.startsWith('.llc-cfr-')), ['llc-cfr-unrelated-part00000.mov']);
+    assert.equal(await readFile(unrelated, 'utf8'), 'must survive');
+  };
   const progressEvents: CfrProgress[] = [];
   const result = await exportCfrPcm({ input, output, segments: [{ start: 0.2, end: 0.8 }, { start: 2.2, end: 2.8 }], verifyHashes: true, tools, onProgress: (event) => progressEvents.push(event) });
   assert.deepEqual([...new Set(progressEvents.map((e) => e.phase))], ['metadata', 'scanVideo', 'scanAudio', 'plan', 'split', 'checkParts', 'copyAudio', 'mux', 'verifyVideo', 'verifyAudio', 'hashAudio', 'publish', 'cleanup']);
@@ -55,6 +61,24 @@ try {
   const bytesPerSecond = 48000 * 6;
   assert.deepEqual(await pcm(output), Buffer.concat([sourcePcm.subarray(0, bytesPerSecond), sourcePcm.subarray(2 * bytesPerSecond, 3 * bytesPerSecond)]));
   assert.ok((await stat(output)).size < (await stat(input)).size);
+  await assertNoTemps();
+  const controller = new AbortController();
+  const abortedOutput = join(dir, 'aborted.mov');
+  await assert.rejects(exportCfrPcm({ input, output: abortedOutput, segments: [{ start: .2, end: .8 }], verifyHashes: true, tools, signal: controller.signal, onProgress: (event) => {
+    if (event.phase === 'copyAudio') controller.abort();
+  } }), { name: 'AbortError' });
+  await assert.rejects(stat(abortedOutput), { code: 'ENOENT' });
+  await assertNoTemps();
+  const failedOutput = join(dir, 'failed.mov');
+  await assert.rejects(exportCfrPcm({ input, output: failedOutput, segments: [{ start: .2, end: .8 }], verifyHashes: true, tools: {
+    ...tools,
+    ffmpeg: async (args) => {
+      await ffmpeg(args);
+      if (args.includes('segment')) throw new Error('Injected split failure');
+    },
+  } }), /Injected split failure/);
+  await assert.rejects(stat(failedOutput), { code: 'ENOENT' });
+  await assertNoTemps();
 
   const repeated = join(dir, 'overlap.mov');
   const overlap = await exportCfrPcm({ input, output: repeated, segments: [{ start: 0.1, end: 0.4 }, { start: 0.6, end: 0.9 }], verifyHashes: true, tools });
@@ -93,6 +117,7 @@ try {
     assert.deepEqual(await raw(dest), Buffer.concat([expectedPcm.subarray(0, bytes), expectedPcm.subarray(2 * bytes, 3 * bytes)]));
     console.log('Verified', rate, audioFormat, channels, inputExt, '->', outputExt);
   }
+  await assertNoTemps();
   console.log('CFR/PCM smoke tests passed: decoded frames, original PCM samples, overlaps, file size and VFR rejection.');
 } finally {
   await rm(dir, { recursive: true, force: true });
