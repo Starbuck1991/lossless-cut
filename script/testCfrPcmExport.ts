@@ -2,9 +2,9 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, parse, resolve } from 'node:path';
 import { execa } from 'execa';
-import { CfrIncompatibleError, exportCfrPcm, outwardBounds } from '../src/main/cfrPcmExport.ts';
+import { CfrIncompatibleError, ensureCfrOutputDirectory, exportCfrPcm, outwardBounds } from '../src/main/cfrPcmExport.ts';
 import type { CfrProgress } from '../src/main/cfrPcmExport.ts';
 import { getCfrExportMode } from '../src/common/cfrExportMode.ts';
 
@@ -18,6 +18,13 @@ const frames = async (path: string) => new TextDecoder().decode((await ffmpeg(['
   .split('\n').filter((s) => s.trim() !== '' && !s.startsWith('#')).map((s) => s.split(',').at(-1)?.trim());
 const pcm = async (path: string) => Buffer.from((await ffmpeg(['-v', 'error', '-xerror', '-i', path, '-map', '0:a:0', '-c', 'copy', '-f', 's24le', '-'])).stdout);
 try {
+  // Regression: never call mkdir on the existing drive root on Windows.
+  await ensureCfrOutputDirectory(parse(resolve(dir)).root);
+  await ensureCfrOutputDirectory(dir);
+  const nested = join(dir, 'new-folder', 'nested');
+  await ensureCfrOutputDirectory(nested);
+  assert.ok((await stat(nested)).isDirectory());
+  await ensureCfrOutputDirectory(nested);
   assert.equal(getCfrExportMode(false, true, true), 'standard');
   assert.equal(getCfrExportMode(true, true, true), 'cfr');
   assert.equal(getCfrExportMode(true, false, true), 'unsupported');
@@ -25,6 +32,7 @@ try {
   assert.deepEqual(outwardBounds([0, 60, 120], Array.from({ length: 121 }, (_, i) => i / 60), { start: 0.1, end: 1.2 }), { start: 0, end: 120 });
   const input = join(dir, 'source.mov');
   await ffmpeg(['-hide_banner', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=128x72:rate=60:duration=4', '-f', 'lavfi', '-i', 'sine=frequency=997:sample_rate=48000:duration=4', '-filter_threads', '1', '-pix_fmt', 'yuv420p10le', '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'keyint=60:min-keyint=60:scenecut=0:open-gop=0:bframes=3:pools=1:frame-threads=1', '-tag:v', 'hvc1', '-c:a', 'pcm_s24le', '-ac', '2', '-video_track_timescale', '60000', '-movie_timescale', '60000', input]);
+  await assert.rejects(ensureCfrOutputDirectory(input), /Output path is not a directory/);
   const sourceFrames = await frames(input);
   const sourcePcm = await pcm(input);
   assert.equal(sourceFrames.length, 240);

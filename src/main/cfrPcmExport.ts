@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, open, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { dirname, extname, join, resolve } from 'node:path';
+import { dirname, extname, join, parse, resolve } from 'node:path';
 
 const containers = ['.mov', '.mp4', '.mkv'];
 const pcmFormats = ['s16le', 's24le', 's32le', 's16be', 's24be', 's32be'];
@@ -23,6 +23,18 @@ type Tools = {
 
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error('CFR/PCM: ' + message);
+}
+
+// Windows rejects mkdir on an existing drive root, even with recursive: true.
+export async function ensureCfrOutputDirectory(directory: string) {
+  const absolute = resolve(directory);
+  try {
+    check((await stat(absolute)).isDirectory(), 'Output path is not a directory: ' + absolute);
+    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || absolute === parse(absolute).root) throw error;
+  }
+  await mkdir(absolute, { recursive: true });
 }
 
 function tick(stream: Stream) {
@@ -216,7 +228,7 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
   const overlaps = plans.some((p, i) => i > 0 && p.start < plans[i - 1]!.end);
   const bounds = [...new Set([0, video.frames.length, ...plans.flatMap((p) => [p.start, p.end])])].sort((a, b) => a - b);
   const totalFrames = plans.reduce((sum, p) => sum + p.end - p.start, 0);
-  await mkdir(dirname(destination), { recursive: true });
+  await ensureCfrOutputDirectory(dirname(destination));
   const work = await mkdtemp(join(dirname(destination), '.llc-cfr-'));
   const partName = (i: number) => 'part' + String(i).padStart(5, '0') + '.mov';
   const pcmPath = join(work, 'audio.pcm');
