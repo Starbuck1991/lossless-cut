@@ -368,28 +368,28 @@ function App() {
     && mainStreams.length === 2
     && mainStreams.some((s) => s.codec_type === 'video' && ['hevc', 'h264'].includes(s.codec_name))
     && mainStreams.some((s) => s.codec_type === 'audio' && /^pcm_s(16|24|32)(le|be)$/.test(s.codec_name));
-  const cfrPreview = useCfrTimeline({ filePath, identity: mainFileMeta, enabled: cfrPreviewEnabled, segments: segmentsToExport });
+  const cfrInputSegments = segmentsOrInverse.selected;
+  const cfrPreview = useCfrTimeline({ filePath, identity: mainFileMeta, enabled: cfrPreviewEnabled, segments: cfrInputSegments });
   const cfrPlan = cfrPreview.status === 'ready' ? cfrPreview.plan : undefined;
   const cfrEffectiveSegments = useMemo(() => cfrPlan?.merged.map((cut) => ({
-    ...segmentsToExport[cut.members[0]!]!,
+    ...cfrInputSegments[cut.members[0]!]!,
     start: cut.start, end: cut.end,
-  })), [cfrPlan, segmentsToExport]);
-  const cfrDuration = cfrPlan?.duration;
+  })), [cfrPlan, cfrInputSegments]);
   const cfrDisplayCutSegments = useMemo(() => {
     if (cfrPlan == null || invertCutSegments) return cutSegments;
-    const bounds = new Map(cfrPlan.aligned.map((cut, i) => [segmentsToExport[i]!.originalIndex, cut]));
+    const bounds = new Map(cfrPlan.aligned.map((cut, i) => [cfrInputSegments[i]!.originalIndex, cut]));
     return cutSegments.map((seg, i) => {
       const cut = bounds.get(i);
       return cut == null ? seg : { ...seg, start: cut.start, end: cut.end };
     });
-  }, [cfrPlan, cutSegments, invertCutSegments, segmentsToExport]);
+  }, [cfrPlan, cutSegments, invertCutSegments, cfrInputSegments]);
   const cfrDisplayInverse = useMemo(() => {
     if (cfrPlan == null || !invertCutSegments) return inverseCutSegments;
-    return cfrPlan.merged.map((cut) => ({ ...inverseCutSegments[segmentsToExport[cut.members[0]!]!.originalIndex]!, start: cut.start, end: cut.end }));
-  }, [cfrPlan, inverseCutSegments, invertCutSegments, segmentsToExport]);
+    return cfrPlan.merged.map((cut) => ({ ...inverseCutSegments[cfrInputSegments[cut.members[0]!]!.originalIndex]!, start: cut.start, end: cut.end }));
+  }, [cfrPlan, inverseCutSegments, invertCutSegments, cfrInputSegments]);
   const cfrTimelineGroups = useMemo(() => cfrPlan != null && !invertCutSegments ? cfrPlan.merged.map((cut) => ({
-    start: cut.start, end: cut.end, indices: cut.members.map((i) => segmentsToExport[i]!.originalIndex),
-  })) : undefined, [cfrPlan, invertCutSegments, segmentsToExport]);
+    start: cut.start, end: cut.end, indices: cut.members.map((i) => cfrInputSegments[i]!.originalIndex),
+  })) : undefined, [cfrPlan, invertCutSegments, cfrInputSegments]);
 
   const { getEdlFilePath, projectFileSavePath, getProjectFileSavePath } = useSegmentsAutoSave({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, customOutDir, cutSegments });
 
@@ -2819,8 +2819,8 @@ function App() {
                       <SegmentList
                         width={rightBarWidth}
                         currentSegIndex={currentSegIndexSafe}
-                        cutSegments={cfrMode === 'cfr' ? cfrDisplayCutSegments : cutSegments}
-                        inverseCutSegments={cfrMode === 'cfr' ? cfrDisplayInverse : inverseCutSegments}
+                        cutSegments={cfrDisplayCutSegments}
+                        inverseCutSegments={cfrDisplayInverse}
                         getFrameCount={getFrameCount}
                         formatTimecode={formatTimecode}
                         onSegClick={setCurrentSegIndex}
@@ -2835,7 +2835,7 @@ function App() {
                         onRemoveSelected={removeSelectedSegments}
                         toggleSegmentsList={toggleSegmentsList}
                         splitCurrentSegment={splitCurrentSegment}
-                        selectedSegments={cfrMode === 'cfr' ? cfrEffectiveSegments ?? segmentsOrInverse.selected : segmentsOrInverse.selected}
+                        selectedSegments={cfrEffectiveSegments ?? segmentsOrInverse.selected}
                         onSelectSingleSegment={selectOnlySegment}
                         onToggleSegmentSelected={toggleSegmentSelected}
                         onDeselectAllSegments={deselectAllSegments}
@@ -2863,17 +2863,9 @@ function App() {
                 </div>
 
                 <div style={bottomStyle}>
-                  {cfrPreviewEnabled && (
-                    <div style={{ fontSize: '.75em', color: 'var(--gray-11)', padding: '2px 6px', textAlign: 'center' }}>
-                      {cfrPreview.status === 'loading' ? (cfrSpanish ? 'CFR: calculando fotogramas clave…' : 'CFR: indexing keyframes…')
-                        : cfrPlan == null ? (cfrSpanish ? 'CFR: no disponible' : 'CFR: unavailable')
-                        : cfrMode !== 'cfr' ? (cfrSpanish ? 'CFR: ajusta las opciones de exportación' : 'CFR: check export options')
-                        : (cfrSpanish ? 'CFR: cortes efectivos · ' : 'CFR: effective cuts · ') + cfrPlan.merged.length + (cfrSpanish ? ' segmentos' : ' segments') + (cfrDuration == null ? '' : ' · ' + formatTimecode({ seconds: cfrDuration }))}
-                    </div>
-                  )}
                   <Timeline
-                    cfrGroups={cfrMode === 'cfr' ? cfrTimelineGroups : undefined}
-                    cfrEffective={cfrMode === 'cfr' && cfrPlan != null}
+                    cfrGroups={cfrTimelineGroups}
+                    cfrEffective={cfrPlan != null}
                     shouldShowKeyframes={shouldShowKeyframes}
                     waveforms={waveforms}
                     overviewWaveform={overviewWaveform}
@@ -2891,11 +2883,11 @@ function App() {
                     zoom={zoom}
                     seekAbs={seekAbs}
                     fileDurationNonZero={fileDurationNonZero}
-                    cutSegments={cfrMode === 'cfr' ? cfrDisplayCutSegments : cutSegments}
+                    cutSegments={cfrDisplayCutSegments}
                     setCurrentSegIndex={setCurrentSegIndex}
                     currentSegIndexSafe={currentSegIndexSafe}
-                    currentCutSeg={cfrMode === 'cfr' ? cfrDisplayCutSegments[currentSegIndexSafe] : currentCutSeg}
-                    inverseCutSegments={cfrMode === 'cfr' ? cfrDisplayInverse : inverseCutSegments}
+                    currentCutSeg={cfrDisplayCutSegments[currentSegIndexSafe]}
+                    inverseCutSegments={cfrDisplayInverse}
                     formatTimecode={formatTimecode}
                     zoomWindowStartTime={zoomWindowStartTime}
                     zoomWindowEndTime={zoomWindowEndTime}
@@ -2911,6 +2903,7 @@ function App() {
                   />
 
                   <BottomBar
+                    cfrIndexing={cfrPreview.status === 'loading'}
                     zoom={zoom}
                     setZoom={zoomAbs}
                     timelineToggleComfortZoom={timelineToggleComfortZoom}
@@ -2926,7 +2919,7 @@ function App() {
                     seekAbs={seekAbs}
                     currentSegIndexSafe={currentSegIndexSafe}
                     cutSegments={cutSegments}
-                    currentCutSeg={cfrMode === 'cfr' ? cfrDisplayCutSegments[currentSegIndexSafe] : currentCutSeg}
+                    currentCutSeg={cfrDisplayCutSegments[currentSegIndexSafe]}
                     selectedSegments={selectedSegments}
                     setCutStart={setCutStart}
                     setCutEnd={setCutEnd}

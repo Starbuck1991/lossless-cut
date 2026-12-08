@@ -15,6 +15,7 @@ import SetCutpointButton from './components/SetCutpointButton';
 import ExportButton from './components/ExportButton';
 import ToggleExportConfirm from './components/ToggleExportConfirm';
 import CaptureFormatButton from './components/CaptureFormatButton';
+import Button from './components/Button';
 import Select from './components/Select';
 
 import SimpleModeButton from './components/SimpleModeButton';
@@ -278,6 +279,7 @@ const CutTimeInput = memo(({ disabled, darkMode, cutTime, setCutTime, startTimeO
 });
 
 function BottomBar({
+  cfrIndexing,
   zoom, setZoom, timelineToggleComfortZoom,
   isRotationSet, rotation, areWeCutting, increaseRotation, cleanupFilesDialog,
   captureSnapshot, onExportPress, segmentsToExport, hasVideo,
@@ -292,6 +294,7 @@ function BottomBar({
   formatTimecode, parseTimecode, playbackRate,
   currentFrame, playbackMode, displayTime, fileDurationNonZero, getFrameCount,
 }: {
+  cfrIndexing: boolean,
   zoom: number,
   setZoom: (fn: (z: number) => number) => void,
   timelineToggleComfortZoom: () => void,
@@ -344,7 +347,7 @@ function BottomBar({
   fileDurationNonZero: number,
   getFrameCount: GetFrameCount,
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { getSegColor } = useSegColors();
 
   const isZoomed = zoom > 1;
@@ -392,7 +395,13 @@ function BottomBar({
     color: currentFrame?.keyframe ? primaryTextColor : undefined,
   }), [currentFrame]);
 
-  const { invertCutSegments, setInvertCutSegments, simpleMode, toggleSimpleMode, exportConfirmEnabled } = useUserSettings();
+  const { invertCutSegments, setInvertCutSegments, simpleMode, toggleSimpleMode, exportConfirmEnabled, preserveCfr, setPreserveCfr } = useUserSettings();
+  const spanishCfr = i18n.language.toLowerCase().startsWith('es');
+  const cfrTitle = cfrIndexing
+    ? (spanishCfr ? 'CFR: calculando fotogramas clave…' : 'CFR: indexing keyframes…')
+    : preserveCfr
+      ? (spanishCfr ? 'Preservar CFR (si aplica): activado. Pulsa para desactivar.' : 'Preserve CFR (if applicable): on. Click to disable.')
+      : (spanishCfr ? 'Preservar CFR: desactivado. Pulsa para activar.' : 'Preserve CFR: off. Click to enable.');
   const actionTitle = useActionTitle();
 
   const rotationStr = `${rotation}°`;
@@ -642,6 +651,15 @@ function BottomBar({
             />
 
             {!simpleMode && <CaptureFormatButton style={{ width: '3.7em', textAlign: 'center', marginLeft: '.1em' }} />}
+            <Button
+              title={cfrTitle}
+              aria-label={cfrTitle}
+              aria-pressed={preserveCfr}
+              onClick={withBlur(() => setPreserveCfr((value) => !value))}
+              style={{ width: '3.7em', textAlign: 'center', marginLeft: '.3em', backgroundColor: preserveCfr ? 'var(--blue-9)' : '#000', color: 'white' }}
+            >
+              {cfrIndexing ? 'CFR…' : 'CFR'}
+            </Button>
           </div>
         )}
 
