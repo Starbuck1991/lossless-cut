@@ -1,6 +1,7 @@
 import { mkdir, open, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, extname, join, parse, resolve } from 'node:path';
+import type { CfrTimelineIndex, CfrPlannedSegment } from '../common/cfrCutPlan.ts';
 
 const containers = ['.mov', '.mp4', '.mkv'];
 const pcmFormats = ['s16le', 's24le', 's32le', 's16be', 's24be', 's32be'];
@@ -10,7 +11,6 @@ type Audio = { packets: Packet[], spec: PcmSpec, raw: boolean, samples: number }
 type Packet = { pts: number, dts: number, duration: number, size?: string, pos?: string, flags: string, data_hash?: string };
 type Stream = { codec_type: string, codec_name: string, time_base: string, sample_rate?: string, channels?: number, channel_layout?: string, r_frame_rate?: string, width?: number, height?: number, pix_fmt?: string };
 type Probe = { streams: Stream[], packets: Packet[], format: { start_time: string } };
-type Segment = { start: number, end: number };
 type Video = { frames: Packet[], times: number[], origin: number, tick: number, stream: Stream };
 type AudioRange = { offset: number, bytes: number };
 export type CfrPhase = 'metadata' | 'scanVideo' | 'scanAudio' | 'plan' | 'split' | 'checkParts' | 'copyAudio' | 'mux' | 'verifyVideo' | 'verifyAudio' | 'hashAudio' | 'publish' | 'cleanup';
@@ -68,12 +68,17 @@ function readVideo(result: Probe): Video {
   return { frames, times, origin: first.pts * unit, tick: unit, stream };
 }
 
-export function outwardBounds(keys: number[], times: number[], segment: Segment) {
-  check(Number.isFinite(segment.start) && Number.isFinite(segment.end) && segment.start >= 0 && segment.end > segment.start && segment.end <= times.at(-1)! + 0.00001, 'Invalid segment.');
-  const start = keys.findLast((i) => times[i]! <= segment.start) ?? keys[0]!;
-  const end = keys.find((i) => times[i]! >= segment.end) ?? keys.at(-1)!;
-  check(end > start, 'Empty segment after keyframe alignment.');
-  return { start, end };
+// No hashes, no audio extraction and no output files: index real video packets.
+export async function readCfrTimelineIndex(input: string, probe: Tools['probe']): Promise<CfrTimelineIndex> {
+  const read = async (args: string[]) => JSON.parse(new TextDecoder().decode(await probe(['-v', 'error', ...args, '-of', 'json']))) as Probe;
+  const metadata = await read(['-show_streams', '-show_format', '-show_entries', 'stream=codec_type:format=start_time', input]);
+  check(metadata.streams.length === 2 && metadata.streams.filter((s) => s.codec_type === 'video').length === 1 && metadata.streams.filter((s) => s.codec_type === 'audio').length === 1, 'Expected exactly one video and one audio stream.');
+  const video = readVideo(await read(['-select_streams', 'v:0', '-show_streams', '-show_packets', '-show_entries', 'stream=codec_name,time_base,r_frame_rate:packet=pts,dts,duration,flags', input]));
+  check(Math.abs(video.origin - Number(metadata.format.start_time)) < 0.00001, 'Unsupported container time origin.');
+  const boundaries = video.frames.flatMap((p, i) => p.flags.includes('K') ? [{ frame: i, time: video.times[i]! }] : []);
+  boundaries.push({ frame: video.frames.length, time: video.times.at(-1)! });
+  const nominal = video.stream.r_frame_rate?.split('/').map(Number);
+  return { boundaries, nominalRate: nominal?.length === 2 ? nominal[0]! / nominal[1]! : NaN };
 }
 
 export class CfrIncompatibleError extends Error {}
@@ -147,8 +152,8 @@ function compareVideo(actual: Video, expected: Packet[], hashes: boolean, fps: n
   if (hashes) check(actual.frames.every((p, i) => p.data_hash != null && p.data_hash === expected[i]?.data_hash), 'Video packet SHA-256 mismatch.');
 }
 
-export async function exportCfrPcm({ input, output, segments, verifyHashes = false, signal, tools, onProgress }: {
-  input: string, output: string, segments: Segment[], verifyHashes?: boolean, signal?: AbortSignal, tools: Tools, onProgress?: (progress: CfrProgress) => void,
+export async function exportCfrPcm({ input, output, segments, fps, verifyHashes = false, signal, tools, onProgress }: {
+  input: string, output: string, segments: CfrPlannedSegment[], fps: number, verifyHashes?: boolean, signal?: AbortSignal, tools: Tools, onProgress?: (progress: CfrProgress) => void,
 }) {
   const sourceExt = extname(input).toLowerCase();
   const outputExt = extname(output).toLowerCase();
@@ -195,16 +200,14 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
   scanAudio(1);
   const planProgress = phase('plan');
   check(Math.abs(video.origin - Number(metadata.format.start_time)) < 0.00001, 'Unsupported container time origin.');
-  const keys = video.frames.flatMap((p, i) => p.flags.includes('K') ? [i] : []);
-  keys.push(video.frames.length);
-  const cuts = segments.map((segment) => outwardBounds(keys, video.times, segment));
-  const longest = cuts.reduce((a, b) => a.end - a.start >= b.end - b.start ? a : b);
-  const observed = (longest.end - longest.start) / (video.times[longest.end]! - video.times[longest.start]!);
-  const nominal = video.stream.r_frame_rate?.split('/').map(Number);
-  const hint = nominal?.length === 2 ? nominal[0]! / nominal[1]! : NaN;
-  // Metadata is only a hint: the selected intervals must independently pass CFR validation.
-  const fps = Number.isInteger(hint) && Math.abs(hint - observed) < 0.5 ? hint : Math.round(observed);
-  if (!Number.isSafeInteger(fps) || fps < 1 || fps > 1000 || (Number.isFinite(hint) && !Number.isInteger(hint) && Math.abs(hint - observed) < 0.05)) throw new CfrIncompatibleError('Only integer CFR rates are supported.');
+  // Consume the already aligned and united timeline plan without replanning.
+  // Validate exact boundaries against the current source, not a second overlap check.
+  check(Number.isSafeInteger(fps) && fps >= 1 && fps <= 1000, 'Invalid planned frame rate.');
+  const cuts = segments.map(({ start, end, startFrame, endFrame }) => {
+    check(Number.isSafeInteger(startFrame) && Number.isSafeInteger(endFrame) && startFrame >= 0 && endFrame > startFrame && endFrame <= video.frames.length, 'Invalid planned frame boundaries.');
+    check(video.times[startFrame] === start && video.times[endFrame] === end && video.frames[startFrame]?.flags.includes('K') && (endFrame === video.frames.length || video.frames[endFrame]?.flags.includes('K')), 'The planned boundaries no longer match the video. Reopen the source.');
+    return { start: startFrame, end: endFrame };
+  });
   const { rate: sampleRate, bytes: bytesPerSample } = audio.spec;
   // Reject fractional sample boundaries rather than introducing cumulative drift.
   const samplesPerFrame = sampleRate / fps;
@@ -225,7 +228,6 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
     planProgress((i + 1) / segments.length);
     return { start, end, ranges };
   });
-  const overlaps = plans.some((p, i) => i > 0 && p.start < plans[i - 1]!.end);
   const bounds = [...new Set([0, video.frames.length, ...plans.flatMap((p) => [p.start, p.end])])].sort((a, b) => a - b);
   const totalFrames = plans.reduce((sum, p) => sum + p.end - p.start, 0);
   const outputDir = dirname(destination);
@@ -418,7 +420,7 @@ export async function exportCfrPcm({ input, output, segments, verifyHashes = fal
       if (created) await rm(destination, { force: true });
       throw error;
     } finally { await inputFile.close(); }
-    return { frames: totalFrames, fps, duration: totalFrames / fps, overlaps, verifyHashes, layoutOmitted };
+    return { frames: totalFrames, fps, duration: totalFrames / fps, verifyHashes, layoutOmitted };
   } finally {
     phase('cleanup', false, false);
     // Include partial or unexpected numbered segments left by FFmpeg.

@@ -13,3 +13,7 @@ Some containers omit channel-layout metadata for PCM. The engine allows this onl
 Matroska input video is remuxed to a high-resolution MOV time base before normalizing packet timestamps on that same time base. The normalized intermediate is verified against the source before splitting; no video encoding is performed.
 
 Temporary files are written directly in the selected output directory, using a unique per-export prefix, and removed individually on success, cancellation or failure. No temporary subdirectory is created. Existing unrelated files are not removed. Explicit subdirectories requested through filename templates are still supported.
+
+## Live CFR timeline planning
+
+With CFR enabled, the editor indexes real video packet keyframes asynchronously, then adjusts selected retained intervals outward and unites overlapping intervals once, before export. The effective timeline and output duration use the resulting plan; the original editable selections and undo history are retained. The exporter consumes the planned frame boundaries without aligning or merging them again. It still validates boundaries against the source, checks CFR and PCM compatibility, and verifies output SHA-256. Nonoverlapping intervals preserve export order; an overlapping group takes its earliest member's position. Touching intervals remain separate. The index is cancelled when switching files or disabling CFR. No additional setting is required. The index must be ready before CFR export; incompatible material can still use the standard exporter with its warning.

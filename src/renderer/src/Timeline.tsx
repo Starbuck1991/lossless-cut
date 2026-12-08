@@ -88,6 +88,8 @@ const CommandedTime = memo(({ commandedTimePercent }: { commandedTimePercent: st
 const timelineHeight = 36;
 
 function Timeline({
+  cfrGroups,
+  cfrEffective,
   fileDurationNonZero,
   playerTime,
   commandedTime,
@@ -120,6 +122,8 @@ function Timeline({
   setCutTime,
   setHoveringTime,
 } : {
+  cfrGroups: { start: number, end: number, indices: number[] }[] | undefined,
+  cfrEffective: boolean,
   fileDurationNonZero: number,
   startTimeOffset: number,
   playerTime: number | undefined,
@@ -421,7 +425,7 @@ function Timeline({
           style={{ height: timelineHeight, width: `${zoom * 100}%`, position: 'relative', backgroundColor: timelineBackground, transition: darkModeTransition }}
           ref={timelineWrapperRef}
         >
-          {inverseCutSegments.map((seg) => (
+          {(!cfrEffective || invertCutSegments) && inverseCutSegments.map((seg) => (
             <BetweenSegments
               key={seg.segId}
               start={seg.start}
@@ -432,12 +436,16 @@ function Timeline({
           ))}
 
           {cutSegments.map((seg, i) => {
-            const selected = invertCutSegments || seg.selected;
+            const group = cfrGroups?.find((g) => g.indices.includes(i));
+            const representative = group?.indices.includes(currentSegIndexSafe) ? currentSegIndexSafe : group?.indices[0];
+            if (group != null && i !== representative) return null;
+            const displaySeg = group == null ? seg : { ...seg, start: group.start, end: group.end };
+            const selected = group != null || invertCutSegments || seg.selected;
 
             return (
               <TimelineSeg
                 key={seg.segId}
-                seg={seg}
+                seg={displaySeg}
                 segNum={i}
                 onSegClick={setCurrentSegIndex}
                 isActive={i === currentSegIndexSafe}

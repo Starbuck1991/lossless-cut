@@ -188,7 +188,7 @@ function ExportConfirm({
   const cfrNotice: GenericNotice | undefined = cfrMode === 'standard' ? undefined
     : cfrMode === 'unsupported' ? { warning: true, text: (spanishCfr ? 'Preservar CFR no aplicable. Se utilizará el corte original. ' : 'Preserve CFR is not applicable. Standard cutting will be used. ') + cfrSourceReason }
     : cfrMode === 'blocked' ? { warning: true, text: (spanishCfr ? 'Preservar CFR: corrige las opciones para exportar. ' : 'Preserve CFR: correct the export options. ') + cfrOptionReason }
-    : { text: spanishCfr ? 'Preservar CFR: se utilizará el motor CFR/PCM si los intervalos seleccionados son compatibles. Se ajustarán ambos extremos a fotogramas clave, independientemente del modo de corte estándar.' : 'Preserve CFR: the CFR/PCM engine will be used if the selected intervals are compatible. Both boundaries will be aligned to keyframes regardless of the standard cut mode.' };
+    : { text: spanishCfr ? 'Preservar CFR: se utilizará el motor CFR/PCM si los intervalos seleccionados son compatibles. La línea de tiempo ajusta ambos extremos a fotogramas clave y une los intervalos solapados antes de exportar.' : 'Preserve CFR: the CFR/PCM engine will be used if the selected intervals are compatible. The timeline aligns both boundaries to keyframes and unites overlapping intervals before export.' };
 
   const togglePreserveChapters = useCallback(() => setPreserveChapters((val) => !val), [setPreserveChapters]);
   const togglePreserveMovData = useCallback(() => setPreserveMovData((val) => !val), [setPreserveMovData]);
@@ -654,15 +654,15 @@ function ExportConfirm({
               <AnimatedTr>
                 <td>
                   {i18n.language.toLowerCase().startsWith('es') ? 'Preservar CFR (si aplica)' : 'Preserve CFR (if applicable)'}
-                  {preserveCfr && cfrMode === 'cfr' && renderNotice({ text: spanishCfr ? 'Se comprobarán las marcas de tiempo reales al exportar.' : 'Actual packet timestamps will be checked on export.' })}
+                  {preserveCfr && cfrMode === 'cfr' && renderNotice({ text: spanishCfr ? 'Los cortes se ajustan a fotogramas clave y se unen si se solapan.' : 'Cuts align to keyframes and unite if they overlap.' })}
                 </td>
                 <td>
                   <Switch checked={preserveCfr} onCheckedChange={setPreserveCfr} />
                 </td>
                 <td>
                   <HelpIcon onClick={() => showHelpText({ text: i18n.language.toLowerCase().startsWith('es')
-                    ? 'Conserva CFR entero sin recodificar en MOV, MP4 y MKV con H.264 o HEVC y PCM de 16, 24 o 32 bits, cuando las marcas de tiempo y la frecuencia de muestreo son compatibles. Amplía ambos extremos a fotogramas clave y verifica SHA-256. Si no es compatible, utiliza el corte original. Si falla la verificación de la exportación CFR, se detiene.'
-                    : 'Preserves integer CFR without re-encoding in MOV, MP4 and MKV with H.264 or HEVC and 16-, 24- or 32-bit PCM, when timestamps and sample rate are compatible. Expands both boundaries to keyframes and verifies SHA-256. Incompatible inputs use standard cutting. CFR output verification failures stop the export.' })} />
+                    ? 'Conserva CFR entero sin recodificar en MOV, MP4 y MKV con H.264 o HEVC y PCM de 16, 24 o 32 bits, cuando las marcas de tiempo y la frecuencia de muestreo son compatibles. La línea de tiempo muestra los límites efectivos, une solapamientos y conserva los cortes originales al desactivar CFR. Verifica SHA-256 al exportar. Si no es compatible, utiliza el corte original. Si falla la verificación de la exportación CFR, se detiene.'
+                    : 'Preserves integer CFR without re-encoding in MOV, MP4 and MKV with H.264 or HEVC and 16-, 24- or 32-bit PCM, when timestamps and sample rate are compatible. The timeline shows effective boundaries, unites overlaps and restores original cuts when CFR is disabled. SHA-256 is verified on export. Incompatible inputs use standard cutting. CFR output verification failures stop the export.' })} />
                 </td>
               </AnimatedTr>
 
