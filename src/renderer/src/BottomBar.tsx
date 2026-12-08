@@ -656,9 +656,9 @@ function BottomBar({
               aria-label={cfrTitle}
               aria-pressed={preserveCfr}
               onClick={withBlur(() => setPreserveCfr((value) => !value))}
-              style={{ width: '3.7em', textAlign: 'center', marginLeft: '.3em', backgroundColor: preserveCfr ? 'var(--blue-9)' : '#000', color: 'white' }}
+              style={{ width: '4.5em', whiteSpace: 'nowrap', textAlign: 'center', marginLeft: '.3em', backgroundColor: preserveCfr ? primaryColor : '#000', color: 'white' }}
             >
-              {cfrIndexing ? <FaHourglassHalf aria-hidden="true" style={{ verticalAlign: 'middle' }} /> : 'CFR'}
+              CFR{cfrIndexing && <FaHourglassHalf aria-hidden="true" style={{ marginLeft: '.3em', fontSize: '.8em', verticalAlign: 'baseline' }} />}
             </Button>
           </div>
         )}
