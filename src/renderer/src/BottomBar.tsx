@@ -4,7 +4,7 @@ import { motion } from 'motion/react';
 import { MdRotate90DegreesCcw } from 'react-icons/md';
 import { useTranslation } from 'react-i18next';
 import { IoIosCamera, IoMdKey, IoMdSpeedometer } from 'react-icons/io';
-import { FaYinYang, FaTrashAlt, FaStepBackward, FaStepForward, FaCaretLeft, FaCaretRight, FaPause, FaPlay, FaImages, FaKey, FaExclamationTriangle } from 'react-icons/fa';
+import { FaYinYang, FaTrashAlt, FaStepBackward, FaStepForward, FaCaretLeft, FaCaretRight, FaPause, FaPlay, FaImages, FaKey, FaExclamationTriangle, FaHourglassHalf } from 'react-icons/fa';
 import { GiSoundWaves } from 'react-icons/gi';
 // import useTraceUpdate from 'use-trace-update';
 import invariant from 'tiny-invariant';
@@ -658,7 +658,7 @@ function BottomBar({
               onClick={withBlur(() => setPreserveCfr((value) => !value))}
               style={{ width: '3.7em', textAlign: 'center', marginLeft: '.3em', backgroundColor: preserveCfr ? 'var(--blue-9)' : '#000', color: 'white' }}
             >
-              CFR
+              {cfrIndexing ? <FaHourglassHalf aria-hidden="true" style={{ verticalAlign: 'middle' }} /> : 'CFR'}
             </Button>
           </div>
         )}
