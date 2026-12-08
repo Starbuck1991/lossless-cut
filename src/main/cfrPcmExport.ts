@@ -1,7 +1,7 @@
 import { mkdir, open, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, extname, join, parse, resolve } from 'node:path';
-import type { CfrTimelineIndex, CfrPlannedSegment } from '../common/cfrCutPlan.ts';
+import type { CfrTimelineIndex, CfrPlannedSegment } from '../common/cfrCutPlan.js';
 
 const containers = ['.mov', '.mp4', '.mkv'];
 const pcmFormats = ['s16le', 's24le', 's32le', 's16be', 's24be', 's32be'];
