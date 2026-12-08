@@ -658,7 +658,7 @@ function BottomBar({
               onClick={withBlur(() => setPreserveCfr((value) => !value))}
               style={{ width: '3.7em', textAlign: 'center', marginLeft: '.3em', backgroundColor: preserveCfr ? 'var(--blue-9)' : '#000', color: 'white' }}
             >
-              {cfrIndexing ? 'CFR…' : 'CFR'}
+              CFR
             </Button>
           </div>
         )}
