@@ -381,21 +381,6 @@ function App() {
     ...cfrInputSegments[cut.members[0]!]!,
     start: cut.start, end: cut.end,
   })), [cfrPlan, cfrInputSegments]);
-  const cfrDisplayCutSegments = useMemo(() => {
-    if (cfrPlan == null || invertCutSegments) return cutSegments;
-    const bounds = new Map(cfrPlan.aligned.map((cut, i) => [cfrInputSegments[i]!.originalIndex, cut]));
-    return cutSegments.map((seg, i) => {
-      const cut = bounds.get(i);
-      return cut == null ? seg : { ...seg, start: cut.start, end: cut.end };
-    });
-  }, [cfrPlan, cutSegments, invertCutSegments, cfrInputSegments]);
-  const cfrDisplayInverse = useMemo(() => {
-    if (cfrPlan == null || !invertCutSegments) return inverseCutSegments;
-    return cfrPlan.merged.map((cut) => ({ ...inverseCutSegments[cfrInputSegments[cut.members[0]!]!.originalIndex]!, start: cut.start, end: cut.end }));
-  }, [cfrPlan, inverseCutSegments, invertCutSegments, cfrInputSegments]);
-  const cfrTimelineGroups = useMemo(() => cfrPlan != null && !invertCutSegments ? cfrPlan.merged.map((cut) => ({
-    start: cut.start, end: cut.end, indices: cut.members.map((i) => cfrInputSegments[i]!.originalIndex),
-  })) : undefined, [cfrPlan, invertCutSegments, cfrInputSegments]);
 
   const { getEdlFilePath, projectFileSavePath, getProjectFileSavePath } = useSegmentsAutoSave({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, customOutDir, cutSegments, cfrIndex: cfrIndex.cache });
 
@@ -2853,8 +2838,8 @@ function App() {
                       <SegmentList
                         width={rightBarWidth}
                         currentSegIndex={currentSegIndexSafe}
-                        cutSegments={cfrDisplayCutSegments}
-                        inverseCutSegments={cfrDisplayInverse}
+                        cutSegments={cutSegments}
+                        inverseCutSegments={inverseCutSegments}
                         getFrameCount={getFrameCount}
                         formatTimecode={formatTimecode}
                         onSegClick={setCurrentSegIndex}
@@ -2898,9 +2883,9 @@ function App() {
 
                 <div style={bottomStyle}>
                   <Timeline
-                    cfrGroups={cfrTimelineGroups}
-                    cfrEffective={cfrPlan != null}
+                    cfrOutputIntervals={cfrEffectiveSegments}
                     cfrBoundaries={cfrBoundaries}
+                    frameRate={detectedFps}
                     shouldShowKeyframes={shouldShowKeyframes}
                     waveforms={waveforms}
                     overviewWaveform={overviewWaveform}
@@ -2918,11 +2903,11 @@ function App() {
                     zoom={zoom}
                     seekAbs={seekAbs}
                     fileDurationNonZero={fileDurationNonZero}
-                    cutSegments={cfrDisplayCutSegments}
+                    cutSegments={cutSegments}
                     setCurrentSegIndex={setCurrentSegIndex}
                     currentSegIndexSafe={currentSegIndexSafe}
-                    currentCutSeg={cfrDisplayCutSegments[currentSegIndexSafe]}
-                    inverseCutSegments={cfrDisplayInverse}
+                    currentCutSeg={currentCutSeg}
+                    inverseCutSegments={inverseCutSegments}
                     formatTimecode={formatTimecode}
                     zoomWindowStartTime={zoomWindowStartTime}
                     zoomWindowEndTime={zoomWindowEndTime}
@@ -2955,7 +2940,7 @@ function App() {
                     seekAbs={seekAbs}
                     currentSegIndexSafe={currentSegIndexSafe}
                     cutSegments={cutSegments}
-                    currentCutSeg={cfrDisplayCutSegments[currentSegIndexSafe]}
+                    currentCutSeg={currentCutSeg}
                     selectedSegments={selectedSegments}
                     setCutStart={setCutStart}
                     setCutEnd={setCutEnd}

@@ -89,9 +89,9 @@ const CommandedTime = memo(({ commandedTimePercent }: { commandedTimePercent: st
 const timelineHeight = 36;
 
 function Timeline({
-  cfrGroups,
-  cfrEffective,
+  cfrOutputIntervals,
   cfrBoundaries,
+  frameRate,
   fileDurationNonZero,
   playerTime,
   commandedTime,
@@ -124,9 +124,9 @@ function Timeline({
   setCutTime,
   setHoveringTime,
 } : {
-  cfrGroups: { start: number, end: number, indices: number[] }[] | undefined,
-  cfrEffective: boolean,
+  cfrOutputIntervals: { start: number, end: number }[] | undefined,
   cfrBoundaries: CfrBoundary[] | undefined,
+  frameRate: number | undefined,
   fileDurationNonZero: number,
   startTimeOffset: number,
   playerTime: number | undefined,
@@ -181,6 +181,19 @@ function Timeline({
   // See https://github.com/mifi/lossless-cut/issues/259
   const areKeyframesTooClose = keyFramesInZoomWindow.length > (cfrBoundaries == null ? zoom * 200 : 200);
   const showCutBoundaries = !areKeyframesTooClose && (cfrBoundaries != null || shouldShowKeyframes);
+
+  // The fifth zoom preset is 16x (1, 2, 4, 8, 16).
+  // Draw only a legible number of ticks in the visible interval, not one DOM
+  // node for every frame in the entire source. This is a nominal frame grid;
+  // the blue cut boundaries above come from actual packet timestamps.
+  const visibleFrameTicks = useMemo(() => {
+    if (zoom < 16 || frameRate == null || !Number.isFinite(frameRate) || frameRate <= 0 || zoomWindowEndTime == null) return [];
+    const first = Math.max(0, Math.ceil(zoomWindowStartTime * frameRate));
+    const last = Math.floor(Math.min(fileDurationNonZero, zoomWindowEndTime) * frameRate);
+    const count = last - first + 1;
+    if (count <= 0 || count > 600) return [];
+    return Array.from({ length: count }, (_unused, i) => (first + i) / frameRate);
+  }, [zoom, frameRate, zoomWindowStartTime, zoomWindowEndTime, fileDurationNonZero]);
 
   const calculateTimelinePercent = useCallback((time: number) => calculateTimelinePercent2(time, fileDurationNonZero), [fileDurationNonZero]);
   const currentTimePercent = useMemo(() => calculateTimelinePercent2(playerTime, fileDurationNonZero), [fileDurationNonZero, playerTime]);
@@ -301,24 +314,15 @@ function Timeline({
   type ResizeTarget = { index: number, operation: 'start' | 'end' };
   const resizingSegmentRef = useRef<{ index: number, operation: 'start' | 'end' | 'move', offset?: number } | undefined>(undefined);
 
-  // Only actual visible segment edges are handles, not the waveform or thumbnail strip.
-  // For a combined CFR group, edit the original member that owns the visible edge.
+  // Handles always belong to editable manual cuts, never to the output preview.
   const resizeEdges = useMemo(() => {
     const edges: (ResizeTarget & { time: number })[] = [];
-    const grouped = new Set<number>();
-    for (const group of cfrGroups ?? []) {
-      group.indices.forEach((index) => grouped.add(index));
-      const startIndex = group.indices.find((index) => cutSegments[index]?.start === group.start);
-      const endIndex = group.indices.find((index) => cutSegments[index]?.end === group.end);
-      if (startIndex != null) edges.push({ index: startIndex, operation: 'start', time: group.start });
-      if (endIndex != null) edges.push({ index: endIndex, operation: 'end', time: group.end });
-    }
     cutSegments.forEach((segment, index) => {
-      if (grouped.has(index) || !segment.selected || segment.end == null) return;
+      if (!segment.selected || segment.end == null) return;
       edges.push({ index, operation: 'start', time: segment.start }, { index, operation: 'end', time: segment.end });
     });
     return edges;
-  }, [cfrGroups, cutSegments]);
+  }, [cutSegments]);
 
   const findResizeTarget = useCallback((event: MouseEvent): ResizeTarget | undefined => {
     const track = timelineWrapperRef.current;
@@ -473,7 +477,7 @@ function Timeline({
           style={{ height: timelineHeight, width: `${zoom * 100}%`, position: 'relative', backgroundColor: timelineBackground, transition: darkModeTransition }}
           ref={timelineWrapperRef}
         >
-          {(!cfrEffective || invertCutSegments) && inverseCutSegments.map((seg) => (
+          {inverseCutSegments.map((seg) => (
             <BetweenSegments
               key={seg.segId}
               start={seg.start}
@@ -484,16 +488,12 @@ function Timeline({
           ))}
 
           {cutSegments.map((seg, i) => {
-            const group = cfrGroups?.find((g) => g.indices.includes(i));
-            const representative = group?.indices.includes(currentSegIndexSafe) ? currentSegIndexSafe : group?.indices[0];
-            if (group != null && i !== representative) return null;
-            const displaySeg = group == null ? seg : { ...seg, start: group.start, end: group.end };
-            const selected = group != null || invertCutSegments || seg.selected;
+            const selected = invertCutSegments || seg.selected;
 
             return (
               <TimelineSeg
                 key={seg.segId}
-                seg={displaySeg}
+                seg={seg}
                 segNum={i}
                 onSegClick={setCurrentSegIndex}
                 isActive={i === currentSegIndexSafe}
@@ -504,6 +504,16 @@ function Timeline({
               />
             );
           })}
+
+          {visibleFrameTicks.map((time) => (
+            <div key={time} style={{ position: 'absolute', top: 0, bottom: 0, left: `${(time / fileDurationNonZero) * 100}%`, width: 1, backgroundColor: 'var(--gray-12)', opacity: .18, pointerEvents: 'none' }} />
+          ))}
+
+          {/* The merged export plan is an independent, non-editable strip.
+              With the magnet off, manual segment edges remain exactly where the user placed them. */}
+          {cfrOutputIntervals?.map((interval) => (
+            <div key={`${interval.start}-${interval.end}`} style={{ position: 'absolute', bottom: 0, height: 3, left: `${(interval.start / fileDurationNonZero) * 100}%`, width: `${((interval.end - interval.start) / fileDurationNonZero) * 100}%`, backgroundColor: primaryColor, boxShadow: outlineShadow, pointerEvents: 'none' }} />
+          ))}
 
           {showCutBoundaries && keyFramesInZoomWindow.map((f) => (
             <div key={f.time} style={{ position: 'absolute', top: 0, bottom: 0, left: `${(f.time / fileDurationNonZero) * 100}%`, marginLeft: -1, width: cfrBoundaries == null ? 1 : 2, background: cfrBoundaries == null ? 'var(--gray-10)' : primaryColor, boxShadow: cfrBoundaries == null ? '1px 0 0 var(--gray-1)' : outlineShadow, pointerEvents: 'none' }}>

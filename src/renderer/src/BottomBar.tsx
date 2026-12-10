@@ -673,9 +673,9 @@ function BottomBar({
               aria-pressed={cfrSnapAvailable && cfrSnap}
               disabled={!cfrSnapAvailable}
               onClick={withBlur(() => setCfrSnap((value) => !value))}
-              style={{ width: '2.4em', textAlign: 'center', marginLeft: '.3em', backgroundColor: !cfrSnapAvailable ? 'var(--gray-6)' : cfrSnap ? primaryColor : '#000', color: 'white' }}
+              style={{ width: '2.4em', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', verticalAlign: 'middle', height: '1.4em', padding: 0, marginLeft: '.3em', backgroundColor: !cfrSnapAvailable ? 'var(--gray-6)' : cfrSnap ? primaryColor : '#000', color: 'white' }}
             >
-              <FaMagnet aria-hidden="true" style={{ verticalAlign: 'baseline' }} />
+              <FaMagnet aria-hidden="true" style={{ display: 'block' }} />
             </Button>
           </div>
         )}
