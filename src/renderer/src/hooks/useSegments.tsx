@@ -459,32 +459,33 @@ function useSegments({ filePath, cfrSnapBoundaries, workingRef, setWorking, setP
     safeSetCutSegments(cutSegmentsNew, editDuration);
   }, [cutSegments, safeSetCutSegments, editDuration]);
 
-  const setCutTime = useCallback((type: 'start' | 'end' | 'move', time: number | undefined) => {
-    if (!isDurationValid(fileDuration) || currentCutSeg == null) return;
+  const setCutTime = useCallback((type: 'start' | 'end' | 'move', time: number | undefined, segmentIndex = currentSegIndexSafe) => {
+    const segment = cutSegments[segmentIndex];
+    if (!isDurationValid(fileDuration) || segment == null) return;
 
     const clamp = (value: number) => Math.min(Math.max(value, 0), snapDuration ?? fileDuration);
     const fail = () => { throw new UserFacingError(i18n.t('Segment start time must precede end time')); };
 
     if (type === 'start') {
       invariant(time != null);
-      if (currentCutSeg.end != null && time >= currentCutSeg.end) return fail();
-      const start = snapManualTime(clamp(time), -Infinity, Math.min(currentCutSeg.end ?? Infinity, snapDuration ?? Infinity));
+      if (segment.end != null && time >= segment.end) return fail();
+      const start = snapManualTime(clamp(time), -Infinity, Math.min(segment.end ?? Infinity, snapDuration ?? Infinity));
       if (start == null) return;
-      updateSegAtIndex(currentSegIndexSafe, { start });
+      updateSegAtIndex(segmentIndex, { start });
     } else if (type === 'end') {
-      if (time != null && time <= currentCutSeg.start) return fail();
-      const end = time == null ? undefined : snapManualTime(clamp(time), currentCutSeg.start);
+      if (time != null && time <= segment.start) return fail();
+      const end = time == null ? undefined : snapManualTime(clamp(time), segment.start);
       if (time != null && end == null) return;
-      updateSegAtIndex(currentSegIndexSafe, { end });
+      updateSegAtIndex(segmentIndex, { end });
     } else {
       invariant(time != null);
-      const start = snapManualTime(clamp(time), -Infinity, currentCutSeg.end == null ? Infinity : snapDuration ?? Infinity);
+      const start = snapManualTime(clamp(time), -Infinity, segment.end == null ? Infinity : snapDuration ?? Infinity);
       if (start == null) return;
-      const end = currentCutSeg.end == null ? undefined : snapManualTime(clamp(time + (currentCutSeg.end - currentCutSeg.start)), start);
-      if (currentCutSeg.end != null && end == null) return;
-      updateSegAtIndex(currentSegIndexSafe, { start, ...(currentCutSeg.end != null && { end }) });
+      const end = segment.end == null ? undefined : snapManualTime(clamp(time + (segment.end - segment.start)), start);
+      if (segment.end != null && end == null) return;
+      updateSegAtIndex(segmentIndex, { start, ...(segment.end != null && { end }) });
     }
-  }, [currentSegIndexSafe, currentCutSeg, fileDuration, snapDuration, snapManualTime, updateSegAtIndex]);
+  }, [currentSegIndexSafe, cutSegments, fileDuration, snapDuration, snapManualTime, updateSegAtIndex]);
 
   const modifySelectedSegmentTimes = useCallback(async (transformSegment: <T extends SegmentBase>(s: T) => Promise<T> | T, concurrency = 5) => {
     const newSegments = await pMap(cutSegments, async (segment) => {

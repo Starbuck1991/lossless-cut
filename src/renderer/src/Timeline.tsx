@@ -298,7 +298,45 @@ function Timeline({
     currentCutSegRef.current = currentCutSeg;
   }, [currentCutSeg]);
 
-  const resizingSegmentRef = useRef<{ operation: 'start' | 'end' | 'move', offset?: number } | undefined>(undefined);
+  type ResizeTarget = { index: number, operation: 'start' | 'end' };
+  const resizingSegmentRef = useRef<{ index: number, operation: 'start' | 'end' | 'move', offset?: number } | undefined>(undefined);
+
+  // Only actual visible segment edges are handles, not the waveform or thumbnail strip.
+  // For a combined CFR group, edit the original member that owns the visible edge.
+  const resizeEdges = useMemo(() => {
+    const edges: (ResizeTarget & { time: number })[] = [];
+    const grouped = new Set<number>();
+    for (const group of cfrGroups ?? []) {
+      group.indices.forEach((index) => grouped.add(index));
+      const startIndex = group.indices.find((index) => cutSegments[index]?.start === group.start);
+      const endIndex = group.indices.find((index) => cutSegments[index]?.end === group.end);
+      if (startIndex != null) edges.push({ index: startIndex, operation: 'start', time: group.start });
+      if (endIndex != null) edges.push({ index: endIndex, operation: 'end', time: group.end });
+    }
+    cutSegments.forEach((segment, index) => {
+      if (grouped.has(index) || !segment.selected || segment.end == null) return;
+      edges.push({ index, operation: 'start', time: segment.start }, { index, operation: 'end', time: segment.end });
+    });
+    return edges;
+  }, [cfrGroups, cutSegments]);
+
+  const findResizeTarget = useCallback((event: MouseEvent): ResizeTarget | undefined => {
+    const track = timelineWrapperRef.current;
+    if (track == null) return undefined;
+    const rect = track.getBoundingClientRect();
+    if (rect.width <= 0 || event.clientY < rect.top || event.clientY > rect.bottom) return undefined;
+    // A fixed six-pixel hit area is independent of the current zoom.
+    let nearest: ResizeTarget | undefined;
+    let nearestDistance = 6;
+    for (const edge of resizeEdges) {
+      const distance = Math.abs(event.clientX - (rect.left + (edge.time / fileDurationNonZero) * rect.width));
+      if (distance < nearestDistance || (distance === nearestDistance && edge.index === currentSegIndexSafe)) {
+        nearest = edge;
+        nearestDistance = distance;
+      }
+    }
+    return nearest;
+  }, [resizeEdges, fileDurationNonZero, currentSegIndexSafe]);
 
   const onMouseDown = useCallback<MouseEventHandler<HTMLElement>>((e) => {
     if (e.nativeEvent.buttons !== 1) return; // not primary button
@@ -309,18 +347,21 @@ function Timeline({
     // eslint-disable-next-line no-shadow
     const currentCutSeg = currentCutSegRef.current;
 
-    // start/end handles 1.5% of visible timeline
-    const threshold = ((0.01 / 2) * fileDurationNonZero) / zoom;
-
-    if (currentCutSeg != null && currentCutSeg.selected && e[keyMap[segmentMouseModifierKey]]) {
-      if (Math.abs(mouseTimelinePos - currentCutSeg.start) < threshold) {
-        resizingSegmentRef.current = { operation: currentCutSeg.end == null ? 'move' : 'start' }; // move marker or resize segment
-      } else if (currentCutSeg.end != null && Math.abs(mouseTimelinePos - currentCutSeg.end) < threshold) {
-        resizingSegmentRef.current = { operation: 'end' };
+    const resizeTarget = findResizeTarget(e.nativeEvent);
+    const modifierPressed = e[keyMap[segmentMouseModifierKey]];
+    if (resizeTarget != null) {
+      resizingSegmentRef.current = resizeTarget;
+      setCurrentSegIndex(resizeTarget.index);
+    } else if (currentCutSeg != null && currentCutSeg.selected && modifierPressed) {
+      const threshold = ((0.01 / 2) * fileDurationNonZero) / zoom;
+      if (currentCutSeg.end == null && Math.abs(mouseTimelinePos - currentCutSeg.start) < threshold) {
+        resizingSegmentRef.current = { index: currentSegIndexSafe, operation: 'move' };
       } else if (currentCutSeg.end != null && mouseTimelinePos >= currentCutSeg.start && mouseTimelinePos <= currentCutSeg.end) {
-        resizingSegmentRef.current = { operation: 'move', offset: mouseTimelinePos - currentCutSeg.start };
+        resizingSegmentRef.current = { index: currentSegIndexSafe, operation: 'move', offset: mouseTimelinePos - currentCutSeg.start };
       }
     }
+    const root = e.currentTarget;
+    root.dataset['resizeCursor'] = String(resizeTarget != null);
 
     mouseDownRef.current = e.target;
 
@@ -329,13 +370,10 @@ function Timeline({
       const mouseDragTimelinePos = getMouseTimelinePos(e2);
       seekAbs(mouseDragTimelinePos);
       try {
-        // eslint-disable-next-line unicorn-js/prefer-switch
-        if (resizingSegmentRef.current?.operation === 'start') {
-          setCutTime('start', mouseDragTimelinePos);
-        } else if (resizingSegmentRef?.current?.operation === 'end') {
-          setCutTime('end', mouseDragTimelinePos);
-        } else if (resizingSegmentRef?.current?.operation === 'move') {
-          setCutTime('move', mouseDragTimelinePos - (resizingSegmentRef.current.offset ?? 0));
+        const drag = resizingSegmentRef.current;
+        if (drag != null) {
+          const time = drag.operation === 'move' ? mouseDragTimelinePos - (drag.offset ?? 0) : mouseDragTimelinePos;
+          setCutTime(drag.operation, time, drag.index);
         }
       } catch (err) {
         console.warn('Error while resizing segment:', err instanceof Error ? err.message : err);
@@ -345,6 +383,7 @@ function Timeline({
     function onMouseUp() {
       mouseDownRef.current = undefined;
       resizingSegmentRef.current = undefined;
+      root.dataset['resizeCursor'] = 'false';
       window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('mousemove', onMouseMove);
     }
@@ -354,16 +393,20 @@ function Timeline({
     // https://stackoverflow.com/questions/6073505/what-is-the-difference-between-screenx-y-clientx-y-and-pagex-y
     window.addEventListener('mouseup', onMouseUp, { once: true });
     window.addEventListener('mousemove', onMouseMove);
-  }, [fileDurationNonZero, getMouseTimelinePos, seekAbs, segmentMouseModifierKey, setCutTime, zoom]);
+  }, [fileDurationNonZero, getMouseTimelinePos, seekAbs, segmentMouseModifierKey, setCutTime, zoom, findResizeTarget, currentSegIndexSafe, setCurrentSegIndex]);
 
   const onMouseMove = useCallback<MouseEventHandler<HTMLDivElement>>((e) => {
     if (!mouseDownRef.current) { // no button pressed
       setHoveringTime(getMouseTimelinePos(e.nativeEvent));
+      e.currentTarget.dataset['resizeCursor'] = String(findResizeTarget(e.nativeEvent) != null);
     }
     e.preventDefault();
-  }, [getMouseTimelinePos, setHoveringTime]);
+  }, [getMouseTimelinePos, setHoveringTime, findResizeTarget]);
 
-  const onMouseOut = useCallback(() => setHoveringTime(undefined), [setHoveringTime]);
+  const onMouseOut = useCallback<MouseEventHandler<HTMLDivElement>>((e) => {
+    setHoveringTime(undefined);
+    if (!mouseDownRef.current && !e.currentTarget.contains(e.relatedTarget as Node | null)) e.currentTarget.dataset['resizeCursor'] = 'false';
+  }, [setHoveringTime]);
 
   const contextMenuTemplate = useMemo(() => [
     { label: t('Seek to timecode'), click: goToTimecode },
@@ -379,7 +422,7 @@ function Timeline({
   return (
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions
     <div
-      className="no-user-select"
+      className={`no-user-select ${styles['timeline']}`}
       style={{ position: 'relative', borderTop: '1px solid var(--gray-7)', borderBottom: '1px solid var(--gray-7)' }}
       onMouseDown={onMouseDown}
       onMouseMove={onMouseMove}
