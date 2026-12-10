@@ -2933,6 +2933,7 @@ function App() {
                   <BottomBar
                     cfrIndexing={cfrIndex.status === 'loading'}
                     snapAvailable={snapAvailable}
+                    snapBoundaryCount={nativeSnapMode ? nativeSnap.boundaries?.length : cfrBoundaries?.length}
                     snapMode={nativeSnapMode ? (enableSmartCut ? 'frame' : 'keyframe') : 'cfr'}
                     snapIndexing={nativeSnapMode && cfrSnap && nativeSnap.boundaries == null && nativeSnap.error == null}
                     snapError={nativeSnapMode && cfrSnap ? nativeSnap.error ?? (nativeSnap.boundaries?.length === 0 ? (cfrSpanish ? 'No se encontraron puntos de ajuste.' : 'No snapping points found.') : undefined) : undefined}

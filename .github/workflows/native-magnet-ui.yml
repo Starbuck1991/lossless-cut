@@ -1,0 +1,33 @@
+name: Native magnet GUI regression
+on:
+  workflow_dispatch:
+  push:
+    branches: [lossless-cfr-pcm]
+    paths:
+      - 'script/testNativeMagnetUi.mjs'
+      - 'src/renderer/src/Timeline.tsx'
+      - 'src/renderer/src/BottomBar.tsx'
+      - 'src/renderer/src/hooks/useNativeSnapIndex.ts'
+      - 'src/renderer/src/hooks/useSegments.tsx'
+      - 'src/renderer/src/App.tsx'
+      - 'src/main/nativeSnapIndex.ts'
+      - 'src/common/cfrCutPlan.ts'
+permissions:
+  contents: read
+jobs:
+  gui:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: yarn install --immutable
+      - run: yarn download-ffmpeg-win32-x64
+      - run: yarn build
+      - run: yarn electron-builder --win dir --x64 --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - run: node script/testNativeMagnetUi.mjs

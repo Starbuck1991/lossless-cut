@@ -265,6 +265,7 @@ const CutTimeInput = memo(({ disabled, darkMode, cutTime, setCutTime, startTimeO
     <form onSubmit={handleSubmit}>
       <input
         disabled={disabled}
+        data-testid={isStart ? 'cut-start' : 'cut-end'}
         style={style}
         type="text"
         title={t(isStart ? 'Manually input current segment\'s start time' : 'Manually input current segment\'s end time')}
@@ -282,6 +283,7 @@ const CutTimeInput = memo(({ disabled, darkMode, cutTime, setCutTime, startTimeO
 function BottomBar({
   cfrIndexing,
   snapAvailable,
+  snapBoundaryCount,
   snapMode,
   snapIndexing,
   snapError,
@@ -301,6 +303,7 @@ function BottomBar({
 }: {
   cfrIndexing: boolean,
   snapAvailable: boolean,
+  snapBoundaryCount: number | undefined,
   snapMode: 'cfr' | 'keyframe' | 'frame',
   snapIndexing: boolean,
   snapError: string | undefined,
@@ -672,6 +675,7 @@ function BottomBar({
             {!simpleMode && <CaptureFormatButton style={{ width: '3.7em', textAlign: 'center', marginLeft: '.1em' }} />}
             <Button
               title={cfrTitle}
+              data-testid="cfr-toggle"
               aria-label={cfrTitle}
               aria-pressed={preserveCfr}
               onClick={withBlur(() => setPreserveCfr((value) => !value))}
@@ -681,6 +685,10 @@ function BottomBar({
             </Button>
             <Button
               title={snapTitle}
+              data-testid="magnet"
+              data-snap-mode={snapMode}
+              data-snap-count={snapBoundaryCount}
+              data-snap-status={snapError != null ? 'error' : snapIndexing ? 'loading' : snapAvailable && cfrSnap && (snapBoundaryCount ?? 0) > 1 ? 'ready' : 'off'}
               aria-label={snapTitle}
               aria-pressed={snapAvailable && cfrSnap}
               disabled={!snapAvailable}

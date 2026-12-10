@@ -322,11 +322,11 @@ function Timeline({
   const resizeEdges = useMemo(() => {
     const edges: (ResizeTarget & { time: number })[] = [];
     cutSegments.forEach((segment, index) => {
-      if (!segment.selected || segment.end == null) return;
+      if (segment.end == null || (!invertCutSegments && !segment.selected && index !== currentSegIndexSafe)) return;
       edges.push({ index, operation: 'start', time: segment.start }, { index, operation: 'end', time: segment.end });
     });
     return edges;
-  }, [cutSegments]);
+  }, [cutSegments, invertCutSegments, currentSegIndexSafe]);
 
   const findResizeTarget = useCallback((event: MouseEvent): ResizeTarget | undefined => {
     const track = timelineWrapperRef.current;
@@ -360,7 +360,7 @@ function Timeline({
     if (resizeTarget != null) {
       resizingSegmentRef.current = resizeTarget;
       setCurrentSegIndex(resizeTarget.index);
-    } else if (currentCutSeg != null && currentCutSeg.selected && modifierPressed) {
+    } else if (currentCutSeg != null && modifierPressed) {
       const threshold = ((0.01 / 2) * fileDurationNonZero) / zoom;
       if (currentCutSeg.end == null && Math.abs(mouseTimelinePos - currentCutSeg.start) < threshold) {
         resizingSegmentRef.current = { index: currentSegIndexSafe, operation: 'move' };
@@ -487,6 +487,7 @@ function Timeline({
         <div
           style={{ height: timelineHeight, width: `${zoom * 100}%`, position: 'relative', backgroundColor: timelineBackground, transition: darkModeTransition }}
           ref={timelineWrapperRef}
+          data-testid="segment-timeline"
         >
           {inverseCutSegments.map((seg) => (
             <BetweenSegments
