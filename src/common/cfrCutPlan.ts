@@ -3,15 +3,38 @@ export type CfrBoundary = { frame: number, time: number };
 export type CfrSegment = { start: number, end: number };
 export type CfrPlannedSegment = CfrSegment & { startFrame: number, endFrame: number };
 export type CfrCut = CfrPlannedSegment & { members: number[] };
-export type CfrTimelineIndex = { boundaries: CfrBoundary[], nominalRate: number };
+export type CfrValidRun = { startFrame: number, endFrame: number };
+export type CfrTimelineIndex = {
+  boundaries: CfrBoundary[],
+  nominalRate: number,
+  validatedFps: number,
+  validRuns: CfrValidRun[],
+  sourceEnd: number,
+};
+
+export function getValidatedCfrBoundaries(index: CfrTimelineIndex) {
+  let runIndex = 0;
+  return index.boundaries.filter(({ frame }) => {
+    while (runIndex < index.validRuns.length && index.validRuns[runIndex]!.endFrame < frame) runIndex += 1;
+    const run = index.validRuns[runIndex];
+    return run != null && run.startFrame <= frame && frame <= run.endFrame;
+  });
+}
+
+export function isValidatedCfrInterval(index: CfrTimelineIndex, startFrame: number, endFrame: number) {
+  return index.validRuns.some((run) => run.startFrame <= startFrame && endFrame <= run.endFrame);
+}
 
 // Increment independently of the LLC project format when index semantics change.
-export const cfrIndexVersion = 1;
+export const cfrIndexVersion = 2;
 export type CfrSourceStamp = { size: number, mtimeMs: number };
 export type CfrIndexCache = CfrSourceStamp & {
   version: typeof cfrIndexVersion,
   nominalRate: number | null,
   boundaries: CfrBoundary[],
+  validatedFps: number,
+  validRuns: CfrValidRun[],
+  sourceEnd: number,
 };
 
 export function sameCfrSource(a: CfrSourceStamp, b: CfrSourceStamp) {
@@ -19,19 +42,21 @@ export function sameCfrSource(a: CfrSourceStamp, b: CfrSourceStamp) {
 }
 
 export function makeCfrIndexCache(index: CfrTimelineIndex, source: CfrSourceStamp): CfrIndexCache {
-  return { ...source, version: cfrIndexVersion, nominalRate: Number.isFinite(index.nominalRate) && index.nominalRate > 0 ? index.nominalRate : null, boundaries: index.boundaries };
+  return { ...source, version: cfrIndexVersion, nominalRate: Number.isFinite(index.nominalRate) && index.nominalRate > 0 ? index.nominalRate : null, boundaries: index.boundaries, validatedFps: index.validatedFps, validRuns: index.validRuns, sourceEnd: index.sourceEnd };
 }
 
 // The cache is disposable. A malformed or outdated index must never invalidate
 // the project or replace a new scan of the actual source.
 export function readCfrIndexCache(value: unknown, source: CfrSourceStamp): CfrIndexCache | undefined {
   if (typeof value !== 'object' || value == null) return undefined;
-  const { version, size, mtimeMs, nominalRate, boundaries } = value as Record<string, unknown>;
+  const { version, size, mtimeMs, nominalRate, boundaries, validatedFps, validRuns, sourceEnd } = value as Record<string, unknown>;
   if (version !== cfrIndexVersion || typeof size !== 'number' || typeof mtimeMs !== 'number'
     || !Number.isSafeInteger(size) || size <= 0 || !Number.isFinite(mtimeMs)
     || !sameCfrSource({ size, mtimeMs }, source)
     || !(nominalRate === null || (typeof nominalRate === 'number' && Number.isFinite(nominalRate) && nominalRate > 0))
-    || !Array.isArray(boundaries) || boundaries.length < 2) return undefined;
+    || typeof validatedFps !== 'number' || !Number.isSafeInteger(validatedFps) || validatedFps < 1 || validatedFps > 1000
+    || typeof sourceEnd !== 'number' || !Number.isFinite(sourceEnd) || sourceEnd <= 0
+    || !Array.isArray(validRuns) || !Array.isArray(boundaries) || boundaries.length < 2) return undefined;
   const validated: CfrBoundary[] = [];
   for (const raw of boundaries as unknown[]) {
     if (typeof raw !== 'object' || raw == null) return undefined;
@@ -42,11 +67,21 @@ export function readCfrIndexCache(value: unknown, source: CfrSourceStamp): CfrIn
     if (prev == null ? frame !== 0 || time !== 0 : frame <= prev.frame || time <= prev.time) return undefined;
     validated.push({ frame, time });
   }
-  return { version, size, mtimeMs, nominalRate, boundaries: validated };
+  if (validated.at(-1)?.time !== sourceEnd) return undefined;
+  const boundaryFrames = new Set(validated.map((boundary) => boundary.frame));
+  const runs: CfrValidRun[] = [];
+  for (const raw of validRuns as unknown[]) {
+    if (typeof raw !== 'object' || raw == null) return undefined;
+    const { startFrame, endFrame } = raw as Record<string, unknown>;
+    if (typeof startFrame !== 'number' || typeof endFrame !== 'number' || !boundaryFrames.has(startFrame) || !boundaryFrames.has(endFrame)
+      || endFrame <= startFrame || (runs.at(-1)?.endFrame ?? -1) > startFrame) return undefined;
+    runs.push({ startFrame, endFrame });
+  }
+  return { version, size, mtimeMs, nominalRate, boundaries: validated, validatedFps, validRuns: runs, sourceEnd };
 }
 
 export function cfrIndexFromCache(cache: CfrIndexCache): CfrTimelineIndex {
-  return { boundaries: cache.boundaries, nominalRate: cache.nominalRate ?? NaN };
+  return { boundaries: cache.boundaries, nominalRate: cache.nominalRate ?? NaN, validatedFps: cache.validatedFps, validRuns: cache.validRuns, sourceEnd: cache.sourceEnd };
 }
 
 function lowerBoundary(boundaries: CfrBoundary[], time: number, strict: boolean) {
@@ -105,11 +140,11 @@ export function planCfrCuts(index: CfrTimelineIndex, segments: CfrSegment[]) {
   }
   for (const cut of merged) cut.members.sort((a, b) => a - b);
   merged.sort((a, b) => a.members[0]! - b.members[0]!);
-  const longest = merged.reduce<CfrCut | undefined>((a, b) => a == null || b.endFrame - b.startFrame > a.endFrame - a.startFrame ? b : a, undefined);
-  const observed = longest == null ? NaN : (longest.endFrame - longest.startFrame) / (longest.end - longest.start);
-  const hint = index.nominalRate;
-  const fps = Number.isInteger(hint) && Math.abs(hint - observed) < 0.5 ? hint : Math.round(observed);
-  const validRate = Number.isSafeInteger(fps) && fps >= 1 && fps <= 1000 && !(Number.isFinite(hint) && !Number.isInteger(hint) && Math.abs(hint - observed) < 0.05);
+  // A single rate was validated during the source scan. Never infer a
+  // different rate from the currently selected intervals.
+  const fps = index.validatedFps;
+  const validRate = Number.isSafeInteger(fps) && fps >= 1 && fps <= 1000
+    && merged.every((cut) => isValidatedCfrInterval(index, cut.startFrame, cut.endFrame));
   const frames = merged.reduce((sum, cut) => sum + cut.endFrame - cut.startFrame, 0);
   return { aligned, merged, fps, validRate, frames, duration: validRate ? frames / fps : undefined };
 }

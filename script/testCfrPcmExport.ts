@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, parse, resolve } from 'node:path';
 import { execa } from 'execa';
 import { CfrIncompatibleError, ensureCfrOutputDirectory, exportCfrPcm as exportPlanned, readCfrTimelineIndex } from '../src/main/cfrPcmExport.ts';
-import { alignCfrCut, cfrIndexFromCache, makeCfrIndexCache, nearestCfrBoundary, planCfrCuts, readCfrIndexCache } from '../src/common/cfrCutPlan.ts';
+import { alignCfrCut, cfrIndexFromCache, getValidatedCfrBoundaries, makeCfrIndexCache, nearestCfrBoundary, planCfrCuts, readCfrIndexCache } from '../src/common/cfrCutPlan.ts';
 import type { CfrSegment } from '../src/common/cfrCutPlan.ts';
 import type { CfrProgress } from '../src/main/cfrPcmExport.ts';
 import { getCfrExportMode } from '../src/common/cfrExportMode.ts';
@@ -17,11 +17,13 @@ const ffmpeg = (args: string[]) => execa(join(binDir, 'ffmpeg' + exe), args, { e
 const probe = async (args: string[]) => (await execa(join(binDir, 'ffprobe' + exe), args, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024 })).stdout;
 const tools = { ffmpeg, probe };
 // Exercise the same planner as the timeline, then pass the final intervals to the engine.
-async function exportCfrPcm(options: Omit<Parameters<typeof exportPlanned>[0], 'segments' | 'fps'> & { segments: CfrSegment[] }) {
+async function exportCfrPcm(options: Omit<Parameters<typeof exportPlanned>[0], 'segments' | 'fps' | 'analysis'> & { segments: CfrSegment[] }) {
   const index = await readCfrTimelineIndex(options.input, probe);
   const plan = planCfrCuts(index, options.segments);
   if (!plan.validRate) throw new CfrIncompatibleError('Only integer CFR rates are supported.');
-  return exportPlanned({ ...options, segments: plan.merged, fps: plan.fps });
+  const stats = await stat(options.input);
+  const analysis = makeCfrIndexCache(index, { size: stats.size, mtimeMs: stats.mtimeMs });
+  return exportPlanned({ ...options, segments: plan.merged, fps: plan.fps, analysis });
 }
 const frames = async (path: string) => new TextDecoder().decode((await ffmpeg(['-v', 'error', '-xerror', '-i', path, '-map', '0:v:0', '-fps_mode', 'passthrough', '-f', 'framemd5', '-'])).stdout)
   .split('\n').filter((s) => s.trim() !== '' && !s.startsWith('#')).map((s) => s.split(',').at(-1)?.trim());
@@ -38,7 +40,7 @@ try {
   assert.equal(getCfrExportMode(true, true, true), 'cfr');
   assert.equal(getCfrExportMode(true, false, true), 'unsupported');
   assert.equal(getCfrExportMode(true, true, false), 'blocked');
-  const idx = { boundaries: [0, 60, 120, 180, 240].map((frame) => ({ frame, time: frame / 60 })), nominalRate: 60 };
+  const idx = { boundaries: [0, 60, 120, 180, 240].map((frame) => ({ frame, time: frame / 60 })), nominalRate: 60, validatedFps: 60, validRuns: [{ startFrame: 0, endFrame: 240 }], sourceEnd: 4 };
   const stamp = { size: 123456, mtimeMs: 1700000000000.125 };
   const cached = makeCfrIndexCache(idx, stamp);
   const restored = readCfrIndexCache(JSON.parse(JSON.stringify(cached)), stamp);
@@ -56,6 +58,11 @@ try {
   assert.ok(unknownRate);
   assert.ok(Number.isNaN(cfrIndexFromCache(unknownRate).nominalRate));
   assert.deepEqual(planCfrCuts(cfrIndexFromCache(restored), [{ start: .1, end: 2.2 }]), planCfrCuts(idx, [{ start: .1, end: 2.2 }]));
+  const partial = { ...idx, validRuns: [{ startFrame: 0, endFrame: 60 }, { startFrame: 180, endFrame: 240 }] };
+  assert.deepEqual(getValidatedCfrBoundaries(partial).map((b) => b.frame), [0, 60, 180, 240]);
+  assert.equal(planCfrCuts(partial, [{ start: .1, end: .8 }]).validRate, true);
+  assert.equal(planCfrCuts(partial, [{ start: .1, end: 3.8 }]).validRate, false);
+  assert.equal(readCfrIndexCache({ ...cached, version: 1 }, stamp), undefined);
   assert.equal(nearestCfrBoundary(idx.boundaries, .4), 0);
   assert.equal(nearestCfrBoundary(idx.boundaries, .6), 1);
   assert.equal(nearestCfrBoundary(idx.boundaries, 1.5), 1);
@@ -133,9 +140,17 @@ try {
   // A nominally 60 fps file with a deliberately missing frame must be rejected before creating any output.
   const vfrInput = join(dir, 'vfr.mov');
   await ffmpeg(['-v', 'error', '-i', input, '-vf', "select='not(eq(n,15))'", '-fps_mode', 'vfr', '-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'keyint=60:scenecut=0:open-gop=0:pools=1:frame-threads=1', '-tag:v', 'hvc1', '-c:a', 'copy', '-video_track_timescale', '60000', '-movie_timescale', '60000', vfrInput]);
+  const vfrIndex = await readCfrTimelineIndex(vfrInput, probe);
+  assert.equal(planCfrCuts(vfrIndex, [{ start: .1, end: .8 }]).validRate, false);
   const vfrOutput = join(dir, 'vfr-edited.mov');
   await assert.rejects(exportCfrPcm({ input: vfrInput, output: vfrOutput, segments: [{ start: 0.1, end: 0.8 }], verifyHashes: true, tools }), CfrIncompatibleError);
   await assert.rejects(stat(vfrOutput), { code: 'ENOENT' });
+  const shortAudio = join(dir, 'short-audio.mov');
+  await ffmpeg(['-v', 'error', '-i', input, '-map', '0:v:0', '-map', '0:a:0', '-c:v', 'copy', '-af', 'atrim=end=2.2', '-c:a', 'pcm_s24le', '-video_track_timescale', '60000', '-movie_timescale', '60000', shortAudio]);
+  const shortIndex = await readCfrTimelineIndex(shortAudio, probe);
+  assert.equal(planCfrCuts(shortIndex, [{ start: .2, end: .8 }]).validRate, true);
+  assert.equal(planCfrCuts(shortIndex, [{ start: 2.2, end: 2.8 }]).validRate, false);
+  assert.ok(getValidatedCfrBoundaries(shortIndex).every((boundary) => boundary.time <= 2.2));
   for (const [rate, sampleRate, audioFormat, channels, inputExt, outputExt, codec] of [
     [25, 44100, 's16le', 1, 'mov', 'mp4', 'libx264'],
     [30, 48000, 's32le', 2, 'mp4', 'mov', 'libx264'],

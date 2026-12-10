@@ -18,7 +18,7 @@ import { Theme } from '@radix-ui/themes';
 import useTimelineScroll from './hooks/useTimelineScroll';
 import useUserSettingsRoot from './hooks/useUserSettingsRoot';
 import { getCfrExportMode } from '../../common/cfrExportMode.js';
-import { readCfrIndexCache } from '../../common/cfrCutPlan.js';
+import { getValidatedCfrBoundaries, readCfrIndexCache } from '../../common/cfrCutPlan.js';
 import type { CfrIndexCache } from '../../common/cfrCutPlan.js';
 import useFfmpegOperations, { maybeMkDeepOutDir, OutputNotWritableError } from './hooks/useFfmpegOperations';
 import useKeyframes from './hooks/useKeyframes';
@@ -367,12 +367,12 @@ function App() {
     && mainStreams.some((s) => s.codec_type === 'video' && ['hevc', 'h264'].includes(s.codec_name))
     && mainStreams.some((s) => s.codec_type === 'audio' && /^pcm_s(16|24|32)(le|be)$/.test(s.codec_name));
   const cfrIndex = useCfrTimeline({ filePath, identity: mainFileMeta, enabled: cfrPreviewEnabled });
-  const cfrBoundaries = cfrIndex.status === 'ready' ? cfrIndex.index.boundaries : undefined;
-  const cfrSnapBoundaries = cfrSnap ? cfrBoundaries : undefined;
+  const cfrBoundaries = useMemo(() => cfrIndex.status === 'ready' ? getValidatedCfrBoundaries(cfrIndex.index) : undefined, [cfrIndex]);
+  const cfrSnapBoundaries = cfrSnap && cfrBoundaries != null && cfrBoundaries.length > 1 ? cfrBoundaries : undefined;
 
   const {
     cutSegments, cutSegmentsHistory, createSegmentsFromKeyframes, shuffleSegments, detectBlackScenes, detectSilentScenes, detectSceneChanges, removeSegment, invertAllSegments, fillSegmentsGaps, combineOverlappingSegments, combineSelectedSegments, modifySelectedSegmentTimes, alignSegmentTimesToKeyframes, updateSegOrder, updateSegOrders, reorderSegsByStartTime, addSegment, setCutStart, setCutEnd, labelSegment, splitCurrentSegment, focusSegmentAtCursor, selectSegmentsAtCursor, createNumSegments, createFixedDurationSegments, createFixedByteSizedSegments, createRandomSegments, getSegEstimatedSize, haveInvalidSegs, currentSegIndexSafe, currentCutSeg, inverseCutSegments, clearSegments, clearSegColorCounter, loadCutSegments, setCutTime, setCurrentSegIndex, labelSelectedSegments, deselectAllSegments, selectAllSegments, selectOnlyCurrentSegment, toggleCurrentSegmentSelected, invertSelectedSegments, removeSelectedSegments, selectSegmentsByLabel, selectSegmentsByExpr, selectAllMarkers, mutateSegmentsByExpr, toggleSegmentSelected, selectOnlySegment, selectedSegments, segmentsOrInverse, segmentsToExport, duplicateCurrentSegment, duplicateSegment, updateSegAtIndex, findSegmentsAtCursor, maybeCreateFullLengthSegment, currentCutSegOrWholeTimeline, segColorCounter,
-  } = useSegments({ filePath, cfrSnapBoundaries, workingRef, setWorking, setProgress, videoStream: activeVideoStream, fileDuration, getRelevantTime, maxLabelLength, checkFileOpened, invertCutSegments, segmentsToChaptersOnly, timecodePlaceholder, parseTimecode, appendFfmpegCommandLog, fileDurationNonZero, mainFileMeta: mainFileMeta?.ffprobeMeta, seekAbs, activeVideoStreamIndex, activeAudioStreamIndexes, handleError, showGenericDialog, simpleMode, ffmpegHwaccel });
+  } = useSegments({ filePath, cfrSnapBoundaries, cfrSourceEnd: cfrIndex.status === 'ready' ? cfrIndex.index.sourceEnd : undefined, workingRef, setWorking, setProgress, videoStream: activeVideoStream, fileDuration, getRelevantTime, maxLabelLength, checkFileOpened, invertCutSegments, segmentsToChaptersOnly, timecodePlaceholder, parseTimecode, appendFfmpegCommandLog, fileDurationNonZero, mainFileMeta: mainFileMeta?.ffprobeMeta, seekAbs, activeVideoStreamIndex, activeAudioStreamIndexes, handleError, showGenericDialog, simpleMode, ffmpegHwaccel });
 
   const cfrInputSegments = segmentsOrInverse.selected;
   const cfrPreview = useCfrTimelinePlan(cfrIndex, cfrInputSegments);
@@ -1106,7 +1106,7 @@ function App() {
   cfrRequire(cfrOptionReasons, !segmentsToChapters && !((mainFileChapters?.length ?? 0) > 0 && preserveChapters), 'La exportación de capítulos no es compatible con este método.', 'Chapter export is not supported by this method.');
   cfrRequire(cfrOptionReasons, paramsByFile.size === 0, 'Las modificaciones personalizadas de pistas no son compatibles con este método.', 'Custom track changes are not supported by this method.');
   if (cfrPreview.status === 'incompatible') cfrSourceReasons.push(cfrPreview.error);
-  if (cfrPreview.status === 'loading') cfrOptionReasons.push(cfrSpanish ? 'El índice de fotogramas clave aún se está calculando.' : 'The keyframe index is still being calculated.');
+  if (cfrPreview.status === 'loading') cfrOptionReasons.push(cfrSpanish ? 'El análisis de viabilidad CFR aún no ha terminado.' : 'The CFR viability analysis is still running.');
   if (cfrPreview.status === 'error') cfrOptionReasons.push((cfrSpanish ? 'No se pudo preparar la línea de tiempo CFR. ' : 'Could not prepare the CFR timeline. ') + cfrPreview.error);
   const cfrSourceReason = cfrSourceReasons.join(' ');
   const cfrOptionReason = cfrOptionReasons.join(' ');
@@ -1114,7 +1114,7 @@ function App() {
   const canExportCfr = cfrMode === 'cfr' && cfrPlan != null;
 
   const onExportCfr = useCallback(async () => {
-    if (!canExportCfr || cfrPlan == null || filePath == null || outputDir == null || workingRef.current) return { handled: false };
+    if (!canExportCfr || cfrPlan == null || cfrIndex.cache == null || filePath == null || outputDir == null || workingRef.current) return { handled: false };
     setStreamsSelectorShown(false);
     const spanish = i18n.language.toLowerCase().startsWith('es');
     const controller = new AbortController();
@@ -1168,6 +1168,7 @@ function App() {
         output,
         segments: cfrPlan.merged.map(({ start, end, startFrame, endFrame }) => ({ start, end, startFrame, endFrame })),
         fps: cfrPlan.fps,
+        analysis: cfrIndex.cache,
       });
       if (result.status === 'incompatible') {
         return { handled: false, reason: (spanish ? 'No se aplicó Preservar CFR: el material seleccionado no es compatible. ' : 'Preserve CFR was not applied: selected material is incompatible. ') + result.reason };
@@ -1201,7 +1202,7 @@ function App() {
       setWorking(undefined);
       setProgress(undefined);
     }
-  }, [canExportCfr, cfrPlan, filePath, outputDir, customOutDir, workingRef, setWorking, hideAllNotifications, showOsNotification, openCutFinishedDialog, cfrWillMerge, cfrEffectiveSegments, generateCutMergedFileNames, cutMergedFileTemplateOrDefault, generateCutFileNames, cutFileTemplateOrDefault, preserveMovData, preserveMetadataOnMerge]);
+  }, [canExportCfr, cfrPlan, cfrIndex.cache, filePath, outputDir, customOutDir, workingRef, setWorking, hideAllNotifications, showOsNotification, openCutFinishedDialog, cfrWillMerge, cfrEffectiveSegments, generateCutMergedFileNames, cutMergedFileTemplateOrDefault, generateCutFileNames, cutFileTemplateOrDefault, preserveMovData, preserveMetadataOnMerge]);
 
   const onExportConfirm = useCallback(async () => {
     if (workingRef.current) return;
@@ -2924,7 +2925,7 @@ function App() {
 
                   <BottomBar
                     cfrIndexing={cfrIndex.status === 'loading'}
-                    cfrSnapAvailable={cfrBoundaries != null}
+                    cfrSnapAvailable={cfrBoundaries != null && cfrBoundaries.length > 1}
                     zoom={zoom}
                     setZoom={zoomAbs}
                     timelineToggleComfortZoom={timelineToggleComfortZoom}

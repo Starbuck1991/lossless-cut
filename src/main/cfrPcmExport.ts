@@ -1,7 +1,8 @@
 import { mkdir, open, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, extname, join, parse, resolve } from 'node:path';
-import type { CfrTimelineIndex, CfrPlannedSegment } from '../common/cfrCutPlan.js';
+import { cfrIndexFromCache, isValidatedCfrInterval, readCfrIndexCache, sameCfrSource } from '../common/cfrCutPlan.ts';
+import type { CfrTimelineIndex, CfrPlannedSegment, CfrIndexCache, CfrValidRun } from '../common/cfrCutPlan.js';
 
 const containers = ['.mov', '.mp4', '.mkv'];
 const pcmFormats = ['s16le', 's24le', 's32le', 's16be', 's24be', 's32be'];
@@ -68,19 +69,6 @@ function readVideo(result: Probe): Video {
   return { frames, times, origin: first.pts * unit, tick: unit, stream };
 }
 
-// No hashes, no audio extraction and no output files: index real video packets.
-export async function readCfrTimelineIndex(input: string, probe: Tools['probe']): Promise<CfrTimelineIndex> {
-  const read = async (args: string[]) => JSON.parse(new TextDecoder().decode(await probe(['-v', 'error', ...args, '-of', 'json']))) as Probe;
-  const metadata = await read(['-show_streams', '-show_format', '-show_entries', 'stream=codec_type:format=start_time', input]);
-  check(metadata.streams.length === 2 && metadata.streams.filter((s) => s.codec_type === 'video').length === 1 && metadata.streams.filter((s) => s.codec_type === 'audio').length === 1, 'Expected exactly one video and one audio stream.');
-  const video = readVideo(await read(['-select_streams', 'v:0', '-show_streams', '-show_packets', '-show_entries', 'stream=codec_name,time_base,r_frame_rate:packet=pts,dts,duration,flags', input]));
-  check(Math.abs(video.origin - Number(metadata.format.start_time)) < 0.00001, 'Unsupported container time origin.');
-  const boundaries = video.frames.flatMap((p, i) => p.flags.includes('K') ? [{ frame: i, time: video.times[i]! }] : []);
-  boundaries.push({ frame: video.frames.length, time: video.times.at(-1)! });
-  const nominal = video.stream.r_frame_rate?.split('/').map(Number);
-  return { boundaries, nominalRate: nominal?.length === 2 ? nominal[0]! / nominal[1]! : NaN };
-}
-
 export class CfrIncompatibleError extends Error {}
 
 function checkCfr(video: Video, start: number, end: number, fps: number, source = false) {
@@ -126,6 +114,13 @@ function readAudio(result: Probe, raw: boolean): Audio {
   return { packets, spec, raw, samples };
 }
 
+function validPcmPacket(p: Packet, fileSize: number, bytesPerSample: number) {
+  const bytes = Number(p.size);
+  const pos = Number(p.pos);
+  return Number.isSafeInteger(p.duration) && p.duration > 0 && bytes === p.duration * bytesPerSample
+    && Number.isSafeInteger(pos) && pos >= 0 && pos + bytes <= fileSize && !p.flags.includes('D');
+}
+
 function planAudio(packets: Packet[], start: number, end: number, fileSize: number, bytesPerSample: number): AudioRange[] {
   const ranges: AudioRange[] = [];
   let cursor = start;
@@ -135,7 +130,7 @@ function planAudio(packets: Packet[], start: number, end: number, fileSize: numb
     const pos = Number(p.pos);
     const extent = Math.max(1, Number.isFinite(p.duration) ? p.duration : 0, Number.isFinite(bytes) ? Math.ceil(bytes / bytesPerSample) : 0);
     if (p.pts + extent <= start) continue;
-    check(Number.isSafeInteger(p.duration) && p.duration > 0 && bytes === p.duration * bytesPerSample && Number.isSafeInteger(pos) && pos >= 0 && pos + bytes <= fileSize && !p.flags.includes('D'), 'Invalid PCM packet in selected interval.');
+    check(validPcmPacket(p, fileSize, bytesPerSample), 'Invalid PCM packet in selected interval.');
     const from = Math.max(start, p.pts);
     const to = Math.min(end, p.pts + p.duration);
     check(cursor === from, 'PCM gap or overlap in selected interval.');
@@ -146,14 +141,125 @@ function planAudio(packets: Packet[], start: number, end: number, fileSize: numb
   return ranges;
 }
 
+// Compute exact sample limits once, using the same rule for preflight and export.
+function sampleBoundary(video: Video, frame: number, fps: number, sampleRate: number, sourceMkv: boolean) {
+  const time = video.times[frame]!;
+  const value = (video.origin + (sourceMkv ? Math.round(time * fps) / fps : time)) * sampleRate;
+  const rounded = Math.round(value);
+  return Math.abs(value - rounded) < 0.001 && Number.isSafeInteger(rounded) ? rounded : undefined;
+}
+
+// A single pass finds continuous, nonoverlapping PCM coverage. Invalid packets,
+// gaps and overlaps are excluded rather than allowing a cut through them.
+function pcmCoverage(audio: Audio, fileSize: number) {
+  const limit = audio.raw ? audio.samples * audio.spec.bytes : fileSize;
+  const spans: { start: number, end: number }[] = [];
+  let active: { start: number, end: number } | undefined;
+  let blockedUntil = -Infinity;
+  for (const p of audio.packets) {
+    const bytes = Number(p.size);
+    const extent = Math.max(1, Number.isFinite(p.duration) ? p.duration : 0, Number.isFinite(bytes) ? Math.ceil(bytes / audio.spec.bytes) : 0);
+    const end = p.pts + extent;
+    if (!validPcmPacket(p, limit, audio.spec.bytes) || p.pts < blockedUntil || (active != null && p.pts < active.end)) {
+      if (active != null) {
+        active.end = Math.min(active.end, p.pts);
+        if (active.end <= active.start) spans.pop();
+      }
+      blockedUntil = Math.max(blockedUntil, end, active?.end ?? -Infinity);
+      active = undefined;
+      continue;
+    }
+    if (active != null && p.pts === active.end) active.end = end;
+    else {
+      active = { start: p.pts, end };
+      spans.push(active);
+    }
+    blockedUntil = Math.max(blockedUntil, end);
+  }
+  return spans;
+}
+
+// No re-encoding or temporary files. Validate the entire source before
+// exposing any cut boundaries. MOV/MP4 may retain clean regions of mixed input;
+// MKV needs a globally valid grid because its export normalizes the entire video.
+export async function readCfrTimelineIndex(input: string, probe: Tools['probe']): Promise<CfrTimelineIndex> {
+  const read = async (args: string[]) => JSON.parse(new TextDecoder().decode(await probe(['-v', 'error', ...args, '-of', 'json']))) as Probe;
+  const metadata = await read(['-show_streams', '-show_format', '-show_entries', 'stream=codec_type:format=start_time', input]);
+  check(metadata.streams.length === 2 && metadata.streams.filter((s) => s.codec_type === 'video').length === 1 && metadata.streams.filter((s) => s.codec_type === 'audio').length === 1, 'Expected exactly one video and one audio stream.');
+  const video = readVideo(await read(['-select_streams', 'v:0', '-show_streams', '-show_packets', '-show_entries', 'stream=codec_name,time_base,r_frame_rate:packet=pts,dts,duration,flags', input]));
+  check(Math.abs(video.origin - Number(metadata.format.start_time)) < 0.00001, 'Unsupported container time origin.');
+  const sourceMkv = extname(input).toLowerCase() === '.mkv';
+  const audio = readAudio(await read(['-select_streams', 'a:0', '-show_streams', '-show_packets', '-show_entries', 'stream=codec_name,sample_rate,channels,channel_layout,time_base:packet=pts,duration,size,flags,pos', input]), sourceMkv);
+  const sourceEnd = video.times.at(-1)!;
+  const boundaries = video.frames.flatMap((p, i) => p.flags.includes('K') ? [{ frame: i, time: video.times[i]! }] : []);
+  boundaries.push({ frame: video.frames.length, time: sourceEnd });
+  const nominal = video.stream.r_frame_rate?.split('/').map(Number);
+  const nominalRate = nominal?.length === 2 ? nominal[0]! / nominal[1]! : NaN;
+  const observed = video.frames.length / sourceEnd;
+  const fps = Number.isInteger(nominalRate) && nominalRate >= 1 && nominalRate <= 1000 ? nominalRate : Math.round(observed);
+  if (!Number.isSafeInteger(fps) || fps < 1 || fps > 1000 || (Number.isFinite(nominalRate) && !Number.isInteger(nominalRate) && Math.abs(nominalRate - observed) < 0.05)) throw new CfrIncompatibleError('Only integer CFR rates are supported.');
+  const sampleRate = audio.spec.rate;
+  const samplesPerFrame = sampleRate / fps;
+  if (!Number.isInteger(samplesPerFrame)) throw new CfrIncompatibleError('PCM sample rate is not an integer multiple of frame rate.');
+  if (sourceMkv) checkCfr(video, 0, video.frames.length, fps, true);
+  const coverage = pcmCoverage(audio, (await stat(input)).size);
+  const tolerance = Math.max(video.tick * 1.01, 0.000001);
+  const validRuns: CfrValidRun[] = [];
+  let spanIndex = 0;
+  let runMin = Infinity;
+  let runMax = -Infinity;
+  let runSampleOrigin: number | undefined;
+  for (let i = 1; i < boundaries.length; i += 1) {
+    const start = boundaries[i - 1]!.frame;
+    const end = boundaries[i]!.frame;
+    const first = sampleBoundary(video, start, fps, sampleRate, sourceMkv);
+    const last = sampleBoundary(video, end, fps, sampleRate, sourceMkv);
+    if (first == null || last == null || last - first !== (end - start) * samplesPerFrame) continue;
+    while (spanIndex < coverage.length && coverage[spanIndex]!.end <= first) spanIndex += 1;
+    const span = coverage[spanIndex];
+    if (span == null || first < span.start || last > span.end) continue;
+    try {
+      checkCfr(video, start, end, fps, true);
+    } catch (error) {
+      if (error instanceof CfrIncompatibleError) continue;
+      throw error;
+    }
+    // A union must also satisfy the same cadence tolerance, not just each
+    // adjacent GOP. Bound the residual range so any pair of validated
+    // boundaries in one run is safe for the exporter.
+    let low = Infinity;
+    let high = -Infinity;
+    for (let frame = start; frame <= end; frame += 1) {
+      const residual = video.times[frame]! - frame / fps;
+      low = Math.min(low, residual);
+      high = Math.max(high, residual);
+    }
+    if (high - low > tolerance) continue;
+    const sampleOrigin = first - start * samplesPerFrame;
+    const previous = validRuns.at(-1);
+    if (previous != null && previous.endFrame === start && runSampleOrigin === sampleOrigin
+      && Math.max(runMax, high) - Math.min(runMin, low) <= tolerance) {
+      previous.endFrame = end;
+      runMin = Math.min(runMin, low);
+      runMax = Math.max(runMax, high);
+    } else {
+      validRuns.push({ startFrame: start, endFrame: end });
+      runMin = low;
+      runMax = high;
+      runSampleOrigin = sampleOrigin;
+    }
+  }
+  return { boundaries, nominalRate, validatedFps: fps, validRuns, sourceEnd };
+}
+
 function compareVideo(actual: Video, expected: Packet[], hashes: boolean, fps: number) {
   check(actual.frames.length === expected.length && Math.abs(actual.origin) < 0.00001, 'Unexpected video count or start time.');
   checkCfr(actual, 0, expected.length, fps);
   if (hashes) check(actual.frames.every((p, i) => p.data_hash != null && p.data_hash === expected[i]?.data_hash), 'Video packet SHA-256 mismatch.');
 }
 
-export async function exportCfrPcm({ input, output, segments, fps, verifyHashes = false, signal, tools, onProgress }: {
-  input: string, output: string, segments: CfrPlannedSegment[], fps: number, verifyHashes?: boolean, signal?: AbortSignal, tools: Tools, onProgress?: (progress: CfrProgress) => void,
+export async function exportCfrPcm({ input, output, segments, fps, analysis, verifyHashes = false, signal, tools, onProgress }: {
+  input: string, output: string, segments: CfrPlannedSegment[], fps: number, analysis: CfrIndexCache, verifyHashes?: boolean, signal?: AbortSignal, tools: Tools, onProgress?: (progress: CfrProgress) => void,
 }) {
   const sourceExt = extname(input).toLowerCase();
   const outputExt = extname(output).toLowerCase();
@@ -164,7 +270,13 @@ export async function exportCfrPcm({ input, output, segments, fps, verifyHashes 
   const source = resolve(input);
   const destination = resolve(output);
   signal?.throwIfAborted();
-  const sourceSize = (await stat(source)).size;
+  const sourceStats = await stat(source);
+  const sourceSize = sourceStats.size;
+  const sourceStamp = { size: sourceSize, mtimeMs: sourceStats.mtimeMs };
+  const cached = readCfrIndexCache(analysis, sourceStamp);
+  check(cached != null, 'Source changed or validated analysis is missing. Reopen the source.');
+  const validatedIndex = cfrIndexFromCache(cached);
+  check(fps === validatedIndex.validatedFps && segments.every((cut) => isValidatedCfrInterval(validatedIndex, cut.startFrame, cut.endFrame)), 'Selected interval was not validated by CFR analysis.');
   const phase = (name: CfrPhase, approximate = false, measured = true) => {
     let last = 0;
     onProgress?.({ phase: name, fraction: measured ? 0 : undefined, approximate });
@@ -219,11 +331,9 @@ export async function exportCfrPcm({ input, output, segments, fps, verifyHashes 
     checkCfr(video, start, end, fps, true);
     // MKV timestamps are quantized; derive the exact frame-grid boundaries
     // relative to the source origin, not the rounded millisecond values.
-    const from = (video.origin + (sourceMkv ? Math.round(video.times[start]! * fps) / fps : video.times[start]!)) * sampleRate;
-    const to = (video.origin + (sourceMkv ? Math.round(video.times[end]! * fps) / fps : video.times[end]!)) * sampleRate;
-    const first = Math.round(from);
-    const last = Math.round(to);
-    check(Math.abs(from - first) < 0.001 && Math.abs(to - last) < 0.001 && last - first === (end - start) * samplesPerFrame, 'Video does not align with PCM sample grid.');
+    const first = sampleBoundary(video, start, fps, sampleRate, sourceMkv);
+    const last = sampleBoundary(video, end, fps, sampleRate, sourceMkv);
+    check(first != null && last != null && last - first === (end - start) * samplesPerFrame, 'Video does not align with PCM sample grid.');
     const ranges = planAudio(audio.packets, first, last, audio.raw ? audio.samples * bytesPerSample : sourceSize, bytesPerSample);
     planProgress((i + 1) / segments.length);
     return { start, end, ranges };
@@ -391,6 +501,8 @@ export async function exportCfrPcm({ input, output, segments, fps, verifyHashes 
       hashProgress(1);
     }
     signal?.throwIfAborted();
+    const finalSourceStats = await stat(source);
+    check(sameCfrSource(sourceStamp, { size: finalSourceStats.size, mtimeMs: finalSourceStats.mtimeMs }), 'Source changed during export.');
     const publishProgress = phase('publish');
     const inputFile = await open(candidate, 'r');
     let created = false;

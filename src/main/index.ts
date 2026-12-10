@@ -42,7 +42,7 @@ import * as ffmpeg from './ffmpeg.js';
 import * as compatPlayer from './compatPlayer.js';
 import { downloadMediaUrl } from './ffmpeg.js';
 import { CfrIncompatibleError, exportCfrPcm, readCfrTimelineIndex } from './cfrPcmExport.js';
-import type { CfrPlannedSegment } from '../common/cfrCutPlan.js';
+import type { CfrPlannedSegment, CfrIndexCache } from '../common/cfrCutPlan.js';
 import type { CfrProgress } from './cfrPcmExport.js';
 import { hasDisabledNetworking, setDisableNetworking } from './networking.js';
 
@@ -476,7 +476,7 @@ function sendOsNotification(options: NotificationConstructorOptions) {
 let cfrExportController: AbortController | undefined;
 let cfrExportProgress: CfrProgress | undefined;
 
-async function exportCfrPcmFromRenderer(options: { input: string, output: string, segments: CfrPlannedSegment[], fps: number }) {
+async function exportCfrPcmFromRenderer(options: { input: string, output: string, segments: CfrPlannedSegment[], fps: number, analysis: CfrIndexCache }) {
   if (cfrExportController != null) throw new Error('A CFR export is already running.');
   const controller = new AbortController();
   cfrExportController = controller;
@@ -531,7 +531,12 @@ async function readCfrIndex(input: string, requestId: string) {
   const controller = new AbortController();
   cfrIndexControllers.set(requestId, controller);
   try {
-    return await readCfrTimelineIndex(input, async (args) => (await ffmpeg.runFfprobe(args, { timeout: 600000, cancelSignal: controller.signal })).stdout);
+    try {
+      return { status: 'ready' as const, index: await readCfrTimelineIndex(input, async (args) => (await ffmpeg.runFfprobe(args, { timeout: 600000, cancelSignal: controller.signal })).stdout) };
+    } catch (error) {
+      if (error instanceof CfrIncompatibleError) return { status: 'incompatible' as const, reason: error.message };
+      throw error;
+    }
   } finally {
     cfrIndexControllers.delete(requestId);
   }

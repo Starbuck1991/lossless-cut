@@ -400,15 +400,15 @@ function BottomBar({
   const { invertCutSegments, setInvertCutSegments, simpleMode, toggleSimpleMode, exportConfirmEnabled, preserveCfr, setPreserveCfr, cfrSnap, setCfrSnap } = useUserSettings();
   const spanishCfr = i18n.language.toLowerCase().startsWith('es');
   const cfrTitle = cfrIndexing
-    ? (spanishCfr ? 'CFR: calculando fotogramas clave…' : 'CFR: indexing keyframes…')
+    ? (spanishCfr ? 'CFR: analizando viabilidad de corte…' : 'CFR: validating cut viability…')
     : preserveCfr
       ? (spanishCfr ? 'Preservar CFR (si aplica): activado. Pulsa para desactivar.' : 'Preserve CFR (if applicable): on. Click to disable.')
       : (spanishCfr ? 'Preservar CFR: desactivado. Pulsa para activar.' : 'Preserve CFR: off. Click to enable.');
   const cfrSnapTitle = !cfrSnapAvailable
     ? (spanishCfr ? 'Ajuste magnético: requiere CFR y el índice de fotogramas clave.' : 'Magnetic snapping: requires CFR and the keyframe index.')
     : cfrSnap
-      ? (spanishCfr ? 'Ajuste magnético a fotogramas clave: activado. Pulsa para desactivar.' : 'Magnetic keyframe snapping: on. Click to disable.')
-      : (spanishCfr ? 'Ajuste magnético a fotogramas clave: desactivado. Pulsa para activar.' : 'Magnetic keyframe snapping: off. Click to enable.');
+      ? (spanishCfr ? 'Ajuste magnético a puntos de corte CFR: activado. Pulsa para desactivar.' : 'Magnetic CFR boundary snapping: on. Click to disable.')
+      : (spanishCfr ? 'Ajuste magnético a puntos de corte CFR: desactivado. Pulsa para activar.' : 'Magnetic CFR boundary snapping: off. Click to enable.');
   const actionTitle = useActionTitle();
 
   const rotationStr = `${rotation}°`;
