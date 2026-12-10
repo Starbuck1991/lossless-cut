@@ -42,6 +42,7 @@ import * as ffmpeg from './ffmpeg.js';
 import * as compatPlayer from './compatPlayer.js';
 import { downloadMediaUrl } from './ffmpeg.js';
 import { CfrIncompatibleError, exportCfrPcm, readCfrTimelineIndex } from './cfrPcmExport.js';
+import { readNativeSnapFrames } from './nativeSnapIndex.js';
 import type { CfrPlannedSegment, CfrIndexCache } from '../common/cfrCutPlan.js';
 import type { CfrProgress } from './cfrPcmExport.js';
 import { hasDisabledNetworking, setDisableNetworking } from './networking.js';
@@ -542,11 +543,22 @@ async function readCfrIndex(input: string, requestId: string) {
   }
 }
 
+async function readNativeSnapIndex(input: string, streamIndex: number, requestId: string) {
+  const controller = new AbortController();
+  cfrIndexControllers.set(requestId, controller);
+  try {
+    return await readNativeSnapFrames(input, streamIndex, async (args) => (await ffmpeg.runFfprobe(args, { timeout: 600000, cancelSignal: controller.signal, logCli: false })).stdout);
+  } finally {
+    cfrIndexControllers.delete(requestId);
+  }
+}
+
 function cancelCfrIndex(requestId: string) {
   cfrIndexControllers.get(requestId)?.abort();
 }
 
 const remoteApi = {
+  readNativeSnapIndex,
   readCfrIndex,
   cancelCfrIndex,
   exportCfrPcm: exportCfrPcmFromRenderer,

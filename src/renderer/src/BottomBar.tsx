@@ -85,7 +85,7 @@ const CutTimeInput = memo(({ disabled, darkMode, cutTime, setCutTime, startTimeO
   disabled: boolean,
   darkMode: boolean,
   cutTime: number | undefined,
-  setCutTime: (type: 'start' | 'end', v: number | undefined) => void,
+  setCutTime: (type: 'start' | 'end', v: number | undefined) => number | undefined,
   startTimeOffset: number,
   seekAbs: (a: number) => void,
   currentCutSeg: StateSegment | undefined,
@@ -93,7 +93,7 @@ const CutTimeInput = memo(({ disabled, darkMode, cutTime, setCutTime, startTimeO
   formatTimecode: FormatTimecode,
   parseTimecode: ParseTimecode,
 }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { getSegColor } = useSegColors();
   const { timecodeFormat } = useUserSettings();
 
@@ -125,12 +125,13 @@ const CutTimeInput = memo(({ disabled, darkMode, cutTime, setCutTime, startTimeO
       setCutTime('end', undefined);
     } else {
       const timeWithoutOffset = Math.max(timeWithOffset - startTimeOffset, 0);
-      setCutTime(isStart ? 'start' : 'end', timeWithoutOffset);
-      if (seek) seekAbs(timeWithoutOffset);
+      const actual = setCutTime(isStart ? 'start' : 'end', timeWithoutOffset);
+      if (actual == null) throw new UserFacingError(i18n.language.toLowerCase().startsWith('es') ? 'No se pudo ajustar el punto de corte.' : 'Unable to snap the cut point.');
+      if (seek) seekAbs(actual);
     }
     setCutTimeManual(undefined);
     setError(false);
-  }, [isStart, seekAbs, setCutTime, startTimeOffset]);
+  }, [isStart, seekAbs, setCutTime, startTimeOffset, i18n]);
 
   const isEmptyEndTime = useCallback((v: string | undefined) => !isStart && v?.trim() === '', [isStart]);
 
@@ -327,7 +328,7 @@ function BottomBar({
   jumpCutEnd: () => void,
   jumpCutStart: () => void,
   startTimeOffset: number,
-  setCutTime: (type: 'start' | 'end', v: number | undefined) => void,
+  setCutTime: (type: 'start' | 'end', v: number | undefined) => number | undefined,
   playing: boolean,
   shortStep: (a: number) => void,
   togglePlay: () => void,
@@ -686,7 +687,7 @@ function BottomBar({
               onClick={withBlur(() => setCfrSnap((value) => !value))}
               style={{ width: '2.4em', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', verticalAlign: 'middle', height: '1.4em', padding: 0, marginLeft: '.3em', backgroundColor: !snapAvailable || snapError != null ? 'var(--gray-6)' : cfrSnap ? primaryColor : '#000', color: 'white' }}
             >
-              <FaMagnet aria-hidden="true" style={{ display: 'block' }} />
+              {snapIndexing ? <FaHourglassHalf aria-hidden="true" style={{ display: 'block' }} /> : <FaMagnet aria-hidden="true" style={{ display: 'block' }} />}
             </Button>
           </div>
         )}

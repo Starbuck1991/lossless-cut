@@ -312,7 +312,11 @@ function Timeline({
   }, [currentCutSeg]);
 
   type ResizeTarget = { index: number, operation: 'start' | 'end' };
-  const resizingSegmentRef = useRef<{ index: number, operation: 'start' | 'end' | 'move', offset?: number } | undefined>(undefined);
+  const resizingSegmentRef = useRef<{ index: number, operation: 'start' | 'end' | 'move', offset?: number, duration?: number } | undefined>(undefined);
+  // A native index can finish during a drag. Always use the most recent
+  // editing callback, but preserve the duration captured at drag start.
+  const setCutTimeRef = useRef(setCutTime);
+  useEffect(() => { setCutTimeRef.current = setCutTime; }, [setCutTime]);
 
   // Handles always belong to editable manual cuts, never to the output preview.
   const resizeEdges = useMemo(() => {
@@ -361,7 +365,7 @@ function Timeline({
       if (currentCutSeg.end == null && Math.abs(mouseTimelinePos - currentCutSeg.start) < threshold) {
         resizingSegmentRef.current = { index: currentSegIndexSafe, operation: 'move' };
       } else if (currentCutSeg.end != null && mouseTimelinePos >= currentCutSeg.start && mouseTimelinePos <= currentCutSeg.end) {
-        resizingSegmentRef.current = { index: currentSegIndexSafe, operation: 'move', offset: mouseTimelinePos - currentCutSeg.start };
+        resizingSegmentRef.current = { index: currentSegIndexSafe, operation: 'move', offset: mouseTimelinePos - currentCutSeg.start, duration: currentCutSeg.end - currentCutSeg.start };
       }
     }
     const root = e.currentTarget;
@@ -369,22 +373,29 @@ function Timeline({
 
     mouseDownRef.current = e.target;
 
+    let hasMoved = false;
     function onMouseMove(e2: MouseEvent) {
       if (mouseDownRef.current == null) return;
+      hasMoved = true;
       const mouseDragTimelinePos = getMouseTimelinePos(e2);
-      seekAbs(mouseDragTimelinePos);
       try {
         const drag = resizingSegmentRef.current;
-        if (drag != null) {
+        if (drag == null) {
+          seekAbs(mouseDragTimelinePos);
+        } else {
           const time = drag.operation === 'move' ? mouseDragTimelinePos - (drag.offset ?? 0) : mouseDragTimelinePos;
-          setCutTime(drag.operation, time, drag.index);
+          const actual = setCutTimeRef.current(drag.operation, time, drag.index, drag.duration);
+          if (actual != null) seekAbs(actual + (drag.operation === 'move' ? drag.offset ?? 0 : 0));
         }
       } catch (err) {
         console.warn('Error while resizing segment:', err instanceof Error ? err.message : err);
       }
     }
 
-    function onMouseUp() {
+    function onMouseUp(e2: MouseEvent) {
+      // Apply the release position with the latest snap index, not the
+      // callback captured when the mouse was first pressed.
+      if (hasMoved && resizingSegmentRef.current != null) onMouseMove(e2);
       mouseDownRef.current = undefined;
       resizingSegmentRef.current = undefined;
       root.dataset['resizeCursor'] = 'false';
@@ -397,7 +408,7 @@ function Timeline({
     // https://stackoverflow.com/questions/6073505/what-is-the-difference-between-screenx-y-clientx-y-and-pagex-y
     window.addEventListener('mouseup', onMouseUp, { once: true });
     window.addEventListener('mousemove', onMouseMove);
-  }, [fileDurationNonZero, getMouseTimelinePos, seekAbs, segmentMouseModifierKey, setCutTime, zoom, findResizeTarget, currentSegIndexSafe, setCurrentSegIndex]);
+  }, [fileDurationNonZero, getMouseTimelinePos, seekAbs, segmentMouseModifierKey, zoom, findResizeTarget, currentSegIndexSafe, setCurrentSegIndex]);
 
   const onMouseMove = useCallback<MouseEventHandler<HTMLDivElement>>((e) => {
     if (!mouseDownRef.current) { // no button pressed

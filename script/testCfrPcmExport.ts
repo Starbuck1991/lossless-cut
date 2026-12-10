@@ -9,6 +9,7 @@ import { alignCfrCut, cfrIndexFromCache, getValidatedCfrBoundaries, makeCfrIndex
 import type { CfrSegment } from '../src/common/cfrCutPlan.ts';
 import type { CfrProgress } from '../src/main/cfrPcmExport.ts';
 import { getCfrExportMode } from '../src/common/cfrExportMode.ts';
+import { readNativeSnapFrames } from '../src/main/nativeSnapIndex.ts';
 
 const dir = await mkdtemp(join(tmpdir(), 'llc cfr test '));
 const binDir = resolve(process.argv[2] ?? 'ffmpeg/win32-x64/lib');
@@ -98,6 +99,17 @@ try {
   const sourceFrames = await frames(input);
   const sourcePcm = await pcm(input);
   assert.equal(sourceFrames.length, 240);
+  // Real ffprobe results, through the same main-process reader as the UI.
+  const realNativeFrames = await readNativeSnapFrames(input, 0, probe);
+  const realKeys = nativeSnapBoundaries(realNativeFrames, 4, false);
+  const realFrames = nativeSnapBoundaries(realNativeFrames, 4, true);
+  assert.equal(realNativeFrames.length, 240);
+  assert.deepEqual(realKeys.map((b) => b.time), [0, 1, 2, 3, 4]);
+  assert.equal(nearestCfrBoundary(realKeys, .72), 1);
+  assert.equal(nearestCfrBoundary(realKeys, 2.43), 2);
+  assert.ok(Math.abs(nearestCfrBoundary(realFrames, .72)! - 43 / 60) < .000001);
+  assert.ok(Math.abs(nearestCfrBoundary(realFrames, 2.43)! - 146 / 60) < .000001);
+  await assert.rejects(readNativeSnapFrames(input, 0, async () => new TextEncoder().encode('{"packets":[]}')), /No video frame timestamps/);
   assert.equal(sourcePcm.length, 4 * 48000 * 6);
   const output = join(dir, 'edited.mov');
   const unrelated = join(dir, 'llc-cfr-unrelated-part00000.mov');
