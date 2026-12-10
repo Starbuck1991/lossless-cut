@@ -5,22 +5,37 @@ export type CfrPlannedSegment = CfrSegment & { startFrame: number, endFrame: num
 export type CfrCut = CfrPlannedSegment & { members: number[] };
 export type CfrTimelineIndex = { boundaries: CfrBoundary[], nominalRate: number };
 
+function lowerBoundary(boundaries: CfrBoundary[], time: number, strict: boolean) {
+  let lo = 0;
+  let hi = boundaries.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const value = boundaries[mid]!.time;
+    if (value < time || (strict && value === time)) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+// Find the nearest permitted boundary in either direction. Exclusive limits
+// prevent creating a zero-length segment or placing an entry at end-of-file.
+export function nearestCfrBoundary(boundaries: CfrBoundary[], time: number, minExclusive = -Infinity, maxExclusive = Infinity): number | undefined {
+  if (!Number.isFinite(time)) return undefined;
+  const lo = lowerBoundary(boundaries, minExclusive, true);
+  const hi = lowerBoundary(boundaries, maxExclusive, false) - 1;
+  if (lo > hi) return undefined;
+  const after = Math.min(hi, Math.max(lo, lowerBoundary(boundaries, time, false)));
+  const before = Math.max(lo, after - 1);
+  const a = boundaries[before]!.time;
+  const b = boundaries[after]!.time;
+  return Math.abs(time - a) <= Math.abs(b - time) ? a : b;
+}
+
 export function alignCfrCut(boundaries: CfrBoundary[], segment: CfrSegment): CfrPlannedSegment {
   const last = boundaries.at(-1);
   if (last == null || !Number.isFinite(segment.start) || !Number.isFinite(segment.end) || segment.start < 0 || segment.end <= segment.start || segment.end > last.time + 0.00001) throw new Error('CFR/PCM: Invalid segment.');
-  const lower = (time: number, strict: boolean) => {
-    let lo = 0;
-    let hi = boundaries.length;
-    while (lo < hi) {
-      const mid = Math.floor((lo + hi) / 2);
-      const value = boundaries[mid]!.time;
-      if (value < time || (strict && value === time)) lo = mid + 1;
-      else hi = mid;
-    }
-    return lo;
-  };
-  const first = boundaries[Math.max(0, lower(segment.start, true) - 1)]!;
-  const end = boundaries[Math.min(boundaries.length - 1, lower(segment.end, false))]!;
+  const first = boundaries[Math.max(0, lowerBoundary(boundaries, segment.start, true) - 1)]!;
+  const end = boundaries[Math.min(boundaries.length - 1, lowerBoundary(boundaries, segment.end, false))]!;
   if (end.frame <= first.frame) throw new Error('CFR/PCM: Empty segment after keyframe alignment.');
   return { start: first.time, end: end.time, startFrame: first.frame, endFrame: end.frame };
 }

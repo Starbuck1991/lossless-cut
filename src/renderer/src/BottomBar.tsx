@@ -4,7 +4,7 @@ import { motion } from 'motion/react';
 import { MdRotate90DegreesCcw } from 'react-icons/md';
 import { useTranslation } from 'react-i18next';
 import { IoIosCamera, IoMdKey, IoMdSpeedometer } from 'react-icons/io';
-import { FaYinYang, FaTrashAlt, FaStepBackward, FaStepForward, FaCaretLeft, FaCaretRight, FaPause, FaPlay, FaImages, FaKey, FaExclamationTriangle, FaHourglassHalf } from 'react-icons/fa';
+import { FaYinYang, FaTrashAlt, FaStepBackward, FaStepForward, FaCaretLeft, FaCaretRight, FaPause, FaPlay, FaImages, FaKey, FaExclamationTriangle, FaHourglassHalf, FaMagnet } from 'react-icons/fa';
 import { GiSoundWaves } from 'react-icons/gi';
 // import useTraceUpdate from 'use-trace-update';
 import invariant from 'tiny-invariant';
@@ -280,6 +280,7 @@ const CutTimeInput = memo(({ disabled, darkMode, cutTime, setCutTime, startTimeO
 
 function BottomBar({
   cfrIndexing,
+  cfrSnapAvailable,
   zoom, setZoom, timelineToggleComfortZoom,
   isRotationSet, rotation, areWeCutting, increaseRotation, cleanupFilesDialog,
   captureSnapshot, onExportPress, segmentsToExport, hasVideo,
@@ -295,6 +296,7 @@ function BottomBar({
   currentFrame, playbackMode, displayTime, fileDurationNonZero, getFrameCount,
 }: {
   cfrIndexing: boolean,
+  cfrSnapAvailable: boolean,
   zoom: number,
   setZoom: (fn: (z: number) => number) => void,
   timelineToggleComfortZoom: () => void,
@@ -395,13 +397,18 @@ function BottomBar({
     color: currentFrame?.keyframe ? primaryTextColor : undefined,
   }), [currentFrame]);
 
-  const { invertCutSegments, setInvertCutSegments, simpleMode, toggleSimpleMode, exportConfirmEnabled, preserveCfr, setPreserveCfr } = useUserSettings();
+  const { invertCutSegments, setInvertCutSegments, simpleMode, toggleSimpleMode, exportConfirmEnabled, preserveCfr, setPreserveCfr, cfrSnap, setCfrSnap } = useUserSettings();
   const spanishCfr = i18n.language.toLowerCase().startsWith('es');
   const cfrTitle = cfrIndexing
     ? (spanishCfr ? 'CFR: calculando fotogramas clave…' : 'CFR: indexing keyframes…')
     : preserveCfr
       ? (spanishCfr ? 'Preservar CFR (si aplica): activado. Pulsa para desactivar.' : 'Preserve CFR (if applicable): on. Click to disable.')
       : (spanishCfr ? 'Preservar CFR: desactivado. Pulsa para activar.' : 'Preserve CFR: off. Click to enable.');
+  const cfrSnapTitle = !cfrSnapAvailable
+    ? (spanishCfr ? 'Ajuste magnético: requiere CFR y el índice de fotogramas clave.' : 'Magnetic snapping: requires CFR and the keyframe index.')
+    : cfrSnap
+      ? (spanishCfr ? 'Ajuste magnético a fotogramas clave: activado. Pulsa para desactivar.' : 'Magnetic keyframe snapping: on. Click to disable.')
+      : (spanishCfr ? 'Ajuste magnético a fotogramas clave: desactivado. Pulsa para activar.' : 'Magnetic keyframe snapping: off. Click to enable.');
   const actionTitle = useActionTitle();
 
   const rotationStr = `${rotation}°`;
@@ -659,6 +666,16 @@ function BottomBar({
               style={{ width: '4.5em', whiteSpace: 'nowrap', textAlign: 'center', marginLeft: '.3em', backgroundColor: preserveCfr ? primaryColor : '#000', color: 'white' }}
             >
               CFR{cfrIndexing && <FaHourglassHalf aria-hidden="true" style={{ marginLeft: '.3em', fontSize: '.8em', verticalAlign: 'baseline' }} />}
+            </Button>
+            <Button
+              title={cfrSnapTitle}
+              aria-label={cfrSnapTitle}
+              aria-pressed={cfrSnapAvailable && cfrSnap}
+              disabled={!cfrSnapAvailable}
+              onClick={withBlur(() => setCfrSnap((value) => !value))}
+              style={{ width: '2.4em', textAlign: 'center', marginLeft: '.3em', backgroundColor: !cfrSnapAvailable ? 'var(--gray-6)' : cfrSnap ? primaryColor : '#000', color: 'white' }}
+            >
+              <FaMagnet aria-hidden="true" style={{ verticalAlign: 'baseline' }} />
             </Button>
           </div>
         )}

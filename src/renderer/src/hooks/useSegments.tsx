@@ -21,6 +21,8 @@ import type { DefiniteSegmentBase, ParseTimecode, SegmentBase, SegmentToExport, 
 import { segmentTagsSchema } from '../types';
 import safeishEval from '../worker/eval';
 import type { FFprobeFormat, FFprobeStream } from '../../../common/ffprobe';
+import { nearestCfrBoundary } from '../../../common/cfrCutPlan.js';
+import type { CfrBoundary } from '../../../common/cfrCutPlan.js';
 import type { HandleError } from '../contexts';
 import type { ShowGenericDialog } from '../components/GenericDialog';
 import { useGenericDialogContext } from '../components/GenericDialog';
@@ -39,8 +41,9 @@ const { ffmpeg: { blackDetect, silenceDetect } } = remote.require('./index.js');
 
 const offsetSegments = (segments: DefiniteSegmentBase[], offset: number) => segments.map((s) => ({ start: s.start + offset, end: s.end + offset }));
 
-function useSegments({ filePath, workingRef, setWorking, setProgress, videoStream, fileDuration, getRelevantTime, maxLabelLength, checkFileOpened, invertCutSegments, segmentsToChaptersOnly, timecodePlaceholder, parseTimecode, appendFfmpegCommandLog, fileDurationNonZero, mainFileMeta, seekAbs, activeVideoStreamIndex, activeAudioStreamIndexes, handleError, showGenericDialog, simpleMode, ffmpegHwaccel }: {
+function useSegments({ filePath, cfrSnapBoundaries, workingRef, setWorking, setProgress, videoStream, fileDuration, getRelevantTime, maxLabelLength, checkFileOpened, invertCutSegments, segmentsToChaptersOnly, timecodePlaceholder, parseTimecode, appendFfmpegCommandLog, fileDurationNonZero, mainFileMeta, seekAbs, activeVideoStreamIndex, activeAudioStreamIndexes, handleError, showGenericDialog, simpleMode, ffmpegHwaccel }: {
   filePath?: string | undefined,
+  cfrSnapBoundaries: CfrBoundary[] | undefined,
   workingRef: RefObject<boolean>,
   setWorking: (w: { text: string, abortController?: AbortController } | undefined) => void,
   setProgress: (a: number | undefined) => void,
@@ -440,6 +443,12 @@ function useSegments({ filePath, workingRef, setWorking, setProgress, videoStrea
     safeSetCutSegments((existingSegments) => combineSelectedSegments2(existingSegments));
   }, [safeSetCutSegments]);
 
+  const snapDuration = cfrSnapBoundaries?.at(-1)?.time;
+  const editDuration = fileDuration == null ? undefined : Math.max(fileDuration, snapDuration ?? 0);
+  const snapManualTime = useCallback((time: number, minExclusive = -Infinity, maxExclusive = Infinity) => (
+    cfrSnapBoundaries == null ? time : nearestCfrBoundary(cfrSnapBoundaries, time, minExclusive, maxExclusive)
+  ), [cfrSnapBoundaries]);
+
   const updateSegAtIndex = useCallback<UpdateSegAtIndex>((index, newProps) => {
     if (index < 0) return;
     const cutSegmentsNew = [...cutSegments];
@@ -447,39 +456,35 @@ function useSegments({ filePath, workingRef, setWorking, setProgress, videoStrea
     invariant(existing != null);
     // eslint-disable-next-line unicorn-js/no-confusing-array-splice -- TODO fix (new rule in @mifi/lint-config)
     cutSegmentsNew.splice(index, 1, { ...existing, ...newProps });
-    safeSetCutSegments(cutSegmentsNew, fileDuration);
-  }, [cutSegments, safeSetCutSegments, fileDuration]);
+    safeSetCutSegments(cutSegmentsNew, editDuration);
+  }, [cutSegments, safeSetCutSegments, editDuration]);
 
   const setCutTime = useCallback((type: 'start' | 'end' | 'move', time: number | undefined) => {
     if (!isDurationValid(fileDuration) || currentCutSeg == null) return;
 
-    // eslint-disable-next-line unicorn-js/no-unnecessary-parameters -- TODO fix (new rule in @mifi/lint-config)
-    const clampStart = (start: number) => Math.min(Math.max(start, 0), fileDuration);
-    const clampEnd = (end?: number | undefined) => (end != null ? Math.min(Math.max(end, 0), fileDuration) : undefined);
+    const clamp = (value: number) => Math.min(Math.max(value, 0), snapDuration ?? fileDuration);
+    const fail = () => { throw new UserFacingError(i18n.t('Segment start time must precede end time')); };
 
     if (type === 'start') {
       invariant(time != null);
-      if (currentCutSeg.end != null && time >= currentCutSeg.end) {
-        throw new UserFacingError(i18n.t('Segment start time must precede end time'));
-      }
-      updateSegAtIndex(currentSegIndexSafe, { start: clampStart(time) });
-    }
-    // eslint-disable-next-line unicorn-js/prefer-else-if -- TODO fix (new rule in @mifi/lint-config)
-    if (type === 'end') {
-      if (time != null && time <= currentCutSeg.start) {
-        throw new UserFacingError(i18n.t('Segment start time must precede end time'));
-      }
-      updateSegAtIndex(currentSegIndexSafe, { end: clampEnd(time) });
-    }
-    // eslint-disable-next-line unicorn-js/prefer-else-if -- TODO fix (new rule in @mifi/lint-config)
-    if (type === 'move') {
+      if (currentCutSeg.end != null && time >= currentCutSeg.end) return fail();
+      const start = snapManualTime(clamp(time), -Infinity, Math.min(currentCutSeg.end ?? Infinity, snapDuration ?? Infinity));
+      if (start == null) return;
+      updateSegAtIndex(currentSegIndexSafe, { start });
+    } else if (type === 'end') {
+      if (time != null && time <= currentCutSeg.start) return fail();
+      const end = time == null ? undefined : snapManualTime(clamp(time), currentCutSeg.start);
+      if (time != null && end == null) return;
+      updateSegAtIndex(currentSegIndexSafe, { end });
+    } else {
       invariant(time != null);
-      updateSegAtIndex(currentSegIndexSafe, {
-        start: clampStart(time),
-        ...(currentCutSeg.end != null && { end: clampEnd(time + (currentCutSeg.end - currentCutSeg.start)) }),
-      });
+      const start = snapManualTime(clamp(time), -Infinity, currentCutSeg.end == null ? Infinity : snapDuration ?? Infinity);
+      if (start == null) return;
+      const end = currentCutSeg.end == null ? undefined : snapManualTime(clamp(time + (currentCutSeg.end - currentCutSeg.start)), start);
+      if (currentCutSeg.end != null && end == null) return;
+      updateSegAtIndex(currentSegIndexSafe, { start, ...(currentCutSeg.end != null && { end }) });
     }
-  }, [currentSegIndexSafe, currentCutSeg, fileDuration, updateSegAtIndex]);
+  }, [currentSegIndexSafe, currentCutSeg, fileDuration, snapDuration, snapManualTime, updateSegAtIndex]);
 
   const modifySelectedSegmentTimes = useCallback(async (transformSegment: <T extends SegmentBase>(s: T) => Promise<T> | T, concurrency = 5) => {
     const newSegments = await pMap(cutSegments, async (segment) => {
@@ -551,17 +556,15 @@ function useSegments({ filePath, workingRef, setWorking, setProgress, videoStrea
 
   const addSegment = useCallback(() => {
     try {
-      const suggestedStart = getRelevantTime();
-      /* if (keyframeCut) {
-        const keyframeAlignedStart = getSafeCutTime(suggestedStart, true);
-        if (keyframeAlignedStart != null) suggestedStart = keyframeAlignedStart;
-      } */
-
-      if (fileDuration == null || suggestedStart >= fileDuration) return;
+      const requestedStart = getRelevantTime();
+      if (fileDuration == null || requestedStart >= fileDuration) return;
+      const suggestedStart = snapManualTime(requestedStart, -Infinity, snapDuration ?? Infinity);
+      if (suggestedStart == null) return;
 
       const initial = isInitialSegment(cutSegments);
 
-      const suggestedEnd = simpleMode ? Math.min(suggestedStart + 10, fileDuration) : undefined;
+      const suggestedEnd = simpleMode ? snapManualTime(Math.min(suggestedStart + 10, snapDuration ?? fileDuration), suggestedStart) : undefined;
+      if (simpleMode && suggestedEnd == null) return;
       const newSegment = createIndexedSegment({ segment: { start: suggestedStart, end: suggestedEnd }, incrementCount: !initial });
 
       // if initial segment, replace it instead
@@ -569,12 +572,12 @@ function useSegments({ filePath, workingRef, setWorking, setProgress, videoStrea
         ? [newSegment]
         : [...cutSegments, newSegment];
 
-      safeSetCutSegments(cutSegmentsNew, fileDuration);
+      safeSetCutSegments(cutSegmentsNew, editDuration);
       setCurrentSegIndex(cutSegmentsNew.length - 1);
     } catch (err) {
       console.error(err);
     }
-  }, [getRelevantTime, fileDuration, cutSegments, simpleMode, createIndexedSegment, safeSetCutSegments]);
+  }, [getRelevantTime, fileDuration, cutSegments, simpleMode, createIndexedSegment, safeSetCutSegments, snapManualTime, snapDuration, editDuration]);
 
   const duplicateSegment = useCallback((segment: Pick<StateSegment, 'start' | 'end'> & Partial<Pick<StateSegment, 'name'>>) => {
     try {
@@ -694,15 +697,16 @@ function useSegments({ filePath, workingRef, setWorking, setProgress, videoStrea
 
     const getNewName = (oldName: string, suffix: string) => oldName && `${segment.name} ${suffix}`;
 
-    if (segment.start === relevantTime || segment.end === relevantTime) return; // No point
+    const splitTime = snapManualTime(relevantTime, segment.start, segment.end);
+    if (splitTime == null || segment.start === splitTime || segment.end === splitTime) return;
 
-    const firstPart = createIndexedSegment({ segment: { name: getNewName(segment.name, '1'), start: segment.start, end: relevantTime }, incrementCount: false });
-    const secondPart = createIndexedSegment({ segment: { name: getNewName(segment.name, '2'), start: relevantTime, end: segment.end }, incrementCount: true });
+    const firstPart = createIndexedSegment({ segment: { name: getNewName(segment.name, '1'), start: segment.start, end: splitTime }, incrementCount: false });
+    const secondPart = createIndexedSegment({ segment: { name: getNewName(segment.name, '2'), start: splitTime, end: segment.end }, incrementCount: true });
 
     const newSegments = [...cutSegments];
     newSegments.splice(firstSegmentAtCursorIndex, 1, firstPart, secondPart);
     safeSetCutSegments(newSegments);
-  }, [createIndexedSegment, cutSegments, findSegmentsAtCursor, getRelevantTime, safeSetCutSegments]);
+  }, [createIndexedSegment, cutSegments, findSegmentsAtCursor, getRelevantTime, safeSetCutSegments, snapManualTime]);
 
   const createNumSegments = useCallback(async () => {
     if (!checkFileOpened() || currentCutSegOrWholeTimeline.duration <= 0) return;

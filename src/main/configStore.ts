@@ -103,6 +103,7 @@ const defaults: Config = {
   recentCustomOutDirs: [],
   keyframeCut: true,
   preserveCfr: false,
+  cfrSnap: false,
   autoMerge: false,
   autoDeleteMergedSegments: true,
   segmentsToChaptersOnly: false,

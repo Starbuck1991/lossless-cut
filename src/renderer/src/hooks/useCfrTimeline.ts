@@ -7,8 +7,8 @@ type IndexState = { source: string, identity: object, index?: CfrTimelineIndex, 
 
 // Only the current source is cached. Switching files or disabling CFR cancels
 // an outstanding scan; stale responses cannot change the visible timeline.
-export default function useCfrTimeline({ filePath, identity, enabled, segments }: {
-  filePath: string | undefined, identity: object | undefined, enabled: boolean, segments: CfrSegment[],
+export default function useCfrTimeline({ filePath, identity, enabled }: {
+  filePath: string | undefined, identity: object | undefined, enabled: boolean,
 }) {
   const [state, setState] = useState<IndexState>();
   const cached = state?.source === filePath && state?.identity === identity ? state : undefined;
@@ -33,6 +33,15 @@ export default function useCfrTimeline({ filePath, identity, enabled, segments }
     if (!enabled) return { status: 'off' as const };
     if (error != null) return { status: 'error' as const, error };
     if (index == null) return { status: 'loading' as const };
+    return { status: 'ready' as const, index };
+  }, [enabled, error, index]);
+}
+
+// Plan from the same immutable index exposed to the manual editing controls.
+export function useCfrTimelinePlan(source: ReturnType<typeof useCfrTimeline>, segments: CfrSegment[]) {
+  return useMemo(() => {
+    if (source.status !== 'ready') return source;
+    const { index } = source;
     try {
       const plan = planCfrCuts(index, segments);
       if (segments.length > 0 && !plan.validRate) return { status: 'incompatible' as const, error: 'Only integer CFR rates are supported.' };
@@ -40,5 +49,5 @@ export default function useCfrTimeline({ filePath, identity, enabled, segments }
     } catch (err) {
       return { status: 'error' as const, error: err instanceof Error ? err.message : String(err) };
     }
-  }, [enabled, error, index, segments]);
+  }, [source, segments]);
 }
