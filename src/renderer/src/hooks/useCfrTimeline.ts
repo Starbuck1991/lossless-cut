@@ -36,7 +36,7 @@ export default function useCfrTimeline({ filePath, identity, enabled, segments }
     try {
       const plan = planCfrCuts(index, segments);
       if (segments.length > 0 && !plan.validRate) return { status: 'incompatible' as const, error: 'Only integer CFR rates are supported.' };
-      return { status: 'ready' as const, plan };
+      return { status: 'ready' as const, plan, boundaries: index.boundaries };
     } catch (err) {
       return { status: 'error' as const, error: err instanceof Error ? err.message : String(err) };
     }

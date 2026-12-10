@@ -2866,6 +2866,7 @@ function App() {
                   <Timeline
                     cfrGroups={cfrTimelineGroups}
                     cfrEffective={cfrPlan != null}
+                    cfrBoundaries={cfrPreview.status === 'ready' ? cfrPreview.boundaries : undefined}
                     shouldShowKeyframes={shouldShowKeyframes}
                     waveforms={waveforms}
                     overviewWaveform={overviewWaveform}

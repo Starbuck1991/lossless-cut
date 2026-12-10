@@ -14,7 +14,8 @@ import useUserSettings from './hooks/useUserSettings';
 import styles from './Timeline.module.css';
 
 
-import { timelineBackground, darkModeTransition } from './colors';
+import { timelineBackground, darkModeTransition, primaryColor } from './colors';
+import type { CfrBoundary } from '../../common/cfrCutPlan.js';
 import type { Frame } from './ffmpeg';
 import type { FormatTimecode, InverseCutSegment, OverviewWaveform, RenderableWaveform, WaveformSlice, StateSegment, Thumbnail } from './types';
 import Button from './components/Button';
@@ -90,6 +91,7 @@ const timelineHeight = 36;
 function Timeline({
   cfrGroups,
   cfrEffective,
+  cfrBoundaries,
   fileDurationNonZero,
   playerTime,
   commandedTime,
@@ -124,6 +126,7 @@ function Timeline({
 } : {
   cfrGroups: { start: number, end: number, indices: number[] }[] | undefined,
   cfrEffective: boolean,
+  cfrBoundaries: CfrBoundary[] | undefined,
   fileDurationNonZero: number,
   startTimeOffset: number,
   playerTime: number | undefined,
@@ -171,11 +174,13 @@ function Timeline({
 
   const isZoomed = zoom > 1;
 
-  const keyFramesInZoomWindow = useMemo(() => (zoomWindowEndTime == null ? [] : neighbouringKeyFrames.filter((f) => f.time >= zoomWindowStartTime && f.time <= zoomWindowEndTime)), [neighbouringKeyFrames, zoomWindowEndTime, zoomWindowStartTime]);
+  // CFR uses the exact boundaries already indexed for the export plan, not an estimated frame grid.
+  const keyFramesInZoomWindow = useMemo(() => (zoomWindowEndTime == null ? [] : (cfrBoundaries ?? neighbouringKeyFrames).filter((f) => f.time >= zoomWindowStartTime && f.time <= zoomWindowEndTime)), [cfrBoundaries, neighbouringKeyFrames, zoomWindowEndTime, zoomWindowStartTime]);
 
   // Don't show keyframes if too packed together (at current zoom)
   // See https://github.com/mifi/lossless-cut/issues/259
-  const areKeyframesTooClose = keyFramesInZoomWindow.length > zoom * 200;
+  const areKeyframesTooClose = keyFramesInZoomWindow.length > (cfrBoundaries == null ? zoom * 200 : 200);
+  const showCutBoundaries = !areKeyframesTooClose && (cfrBoundaries != null || shouldShowKeyframes);
 
   const calculateTimelinePercent = useCallback((time: number) => calculateTimelinePercent2(time, fileDurationNonZero), [fileDurationNonZero]);
   const currentTimePercent = useMemo(() => calculateTimelinePercent2(playerTime, fileDurationNonZero), [fileDurationNonZero, playerTime]);
@@ -457,8 +462,10 @@ function Timeline({
             );
           })}
 
-          {shouldShowKeyframes && !areKeyframesTooClose && keyFramesInZoomWindow.map((f) => (
-            <div key={f.time} style={{ position: 'absolute', top: 0, bottom: 0, left: `${(f.time / fileDurationNonZero) * 100}%`, marginLeft: -1, width: 1, background: 'var(--gray-10)', boxShadow: '1px 0 0 var(--gray-1)', pointerEvents: 'none' }} />
+          {showCutBoundaries && keyFramesInZoomWindow.map((f) => (
+            <div key={f.time} style={{ position: 'absolute', top: 0, bottom: 0, left: `${(f.time / fileDurationNonZero) * 100}%`, marginLeft: -1, width: cfrBoundaries == null ? 1 : 2, background: cfrBoundaries == null ? 'var(--gray-10)' : primaryColor, boxShadow: cfrBoundaries == null ? '1px 0 0 var(--gray-1)' : outlineShadow, pointerEvents: 'none' }}>
+              {cfrBoundaries != null && <div style={{ position: 'absolute', top: 0, left: -2, width: 6, height: 5, background: primaryColor, boxShadow: outlineShadow, clipPath: 'polygon(0 0, 100% 0, 50% 100%)' }} />}
+            </div>
           ))}
 
           {currentTimePercent !== undefined && (
