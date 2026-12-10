@@ -18,6 +18,8 @@ import { Theme } from '@radix-ui/themes';
 import useTimelineScroll from './hooks/useTimelineScroll';
 import useUserSettingsRoot from './hooks/useUserSettingsRoot';
 import { getCfrExportMode } from '../../common/cfrExportMode.js';
+import { readCfrIndexCache } from '../../common/cfrCutPlan.js';
+import type { CfrIndexCache } from '../../common/cfrCutPlan.js';
 import useFfmpegOperations, { maybeMkDeepOutDir, OutputNotWritableError } from './hooks/useFfmpegOperations';
 import useKeyframes from './hooks/useKeyframes';
 import useCfrTimeline, { useCfrTimelinePlan } from './hooks/useCfrTimeline';
@@ -155,7 +157,7 @@ function App() {
   const [externalFilesMeta, setExternalFilesMeta] = useState<FilesMeta>({});
   const [paramsByFile, setParamsByFile] = useState<ParamsByFile>(new Map());
   const [detectedFps, setDetectedFps] = useState<number>();
-  const [mainFileMeta, setMainFileMeta] = useState<{ ffprobeMeta: FileFfprobeMeta, stats: FileStats }>();
+  const [mainFileMeta, setMainFileMeta] = useState<{ ffprobeMeta: FileFfprobeMeta, stats: FileStats, cfrIndexCache?: CfrIndexCache | undefined }>();
   const [streamsSelectorShown, setStreamsSelectorShown] = useState(false);
   const [concatDialogOpen, setConcatDialogOpen] = useState(false);
   const [zoomUnrounded, setZoom] = useState(1);
@@ -395,7 +397,7 @@ function App() {
     start: cut.start, end: cut.end, indices: cut.members.map((i) => cfrInputSegments[i]!.originalIndex),
   })) : undefined, [cfrPlan, invertCutSegments, cfrInputSegments]);
 
-  const { getEdlFilePath, projectFileSavePath, getProjectFileSavePath } = useSegmentsAutoSave({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, customOutDir, cutSegments });
+  const { getEdlFilePath, projectFileSavePath, getProjectFileSavePath } = useSegmentsAutoSave({ autoSaveProjectFile, storeProjectInWorkingDir, filePath, customOutDir, cutSegments, cfrIndex: cfrIndex.cache });
 
   const { nonCopiedExtraStreams, exportExtraStreams, mainCopiedThumbnailStreams, numStreamsToCopy, toggleStripVideo, toggleStripAudio, toggleStripSubtitle, toggleStripThumbnail, toggleStripAll, copyStreamIdsByFile, setCopyStreamIdsByFile, copyFileStreams, mainCopiedStreams, setCopyStreamIdsForPath, toggleCopyStreamId, isCopyingStreamId, toggleCopyStreamIds, changeEnabledStreamsFilter, applyEnabledStreamsFilter, enabledStreamsFilter, toggleCopyAllStreamsForPath } = useStreamsMeta({ mainStreams, externalFilesMeta, filePath, autoExportExtraStreams, showGenericDialog });
 
@@ -1585,9 +1587,21 @@ function App() {
   }, [fileDuration, filePath, loadCutSegments, setWorking]);
 
   const loadMedia = useCallback(async ({ filePath: fp, projectPath }: { filePath: string, projectPath?: string | undefined }) => {
+    let savedCfrIndex: unknown;
+    async function loadMediaProject(path: string) {
+      const project = await loadLlcProject(path);
+      // Importing another video's segments must not also import its index.
+      if (project.mediaFileName === basename(fp)) savedCfrIndex = project.cfrIndex;
+      // A cache-only project contains the ordinary initial full-length segment
+      // for older versions. Let the player recreate its initial state here.
+      if (!(project.cfrIndexOnly === true && project.cutSegments.length === 1 && project.cutSegments[0]?.start === 0 && project.cutSegments[0]?.selected !== false)) {
+        loadCutSegments({ segments: project.cutSegments, append: false });
+      }
+    }
+
     async function tryOpenProjectPath(path: string) {
       if (!(await mainApi.pathExists(path))) return false;
-      await loadEdlFile({ path, type: 'llc' });
+      await loadMediaProject(path);
       return true;
     }
 
@@ -1606,7 +1620,8 @@ function App() {
           // Ok, the file exists. now we have to ask the user, because we need to read that file
           await ensureAccessToSourceDir(fp);
           // Ok, we got access from the user (or already have access), now read the project file
-          await loadEdlFile({ path: sameDirEdlFilePath, type: 'llc' });
+          await loadMediaProject(sameDirEdlFilePath);
+          return;
         }
 
         // OK, we didn't find a project file, instead maybe try to create project (segments) from chapters
@@ -1692,7 +1707,7 @@ function App() {
 
       // eslint-disable-next-line unicorn/prefer-ternary
       if (projectPath) {
-        await loadEdlFile({ path: projectPath, type: 'llc' });
+        await loadMediaProject(projectPath);
       } else {
         await tryFindAndLoadProjectFile({ chapters: ffprobeMeta.chapters, cod });
       }
@@ -1708,7 +1723,22 @@ function App() {
 
       if (timecode) setStartTimeOffset(timecode);
       setDetectedFps(getFps());
-      setMainFileMeta({ ffprobeMeta, stats: { size: fileStats.size, atime: fileStats.atimeMs, mtime: fileStats.mtimeMs, ctime: fileStats.ctimeMs, birthtime: fileStats.birthtimeMs } });
+      const sourceStamp = { size: Number(fileStats.size), mtimeMs: Number(fileStats.mtimeMs) };
+      let cfrIndexCache = readCfrIndexCache(savedCfrIndex, sourceStamp);
+      // Explicitly opened project exports can predate the cached autosave.
+      // Reuse only the index from the canonical project, never its segments.
+      if (cfrIndexCache == null && projectPath != null) {
+        const defaultProjectPath = getEdlFilePath(fp, storeProjectInWorkingDir ? cod : undefined);
+        if (defaultProjectPath !== projectPath && await mainApi.pathExists(defaultProjectPath)) {
+          try {
+            const cachedProject = await loadLlcProject(defaultProjectPath);
+            if (cachedProject.mediaFileName === basename(fp)) cfrIndexCache = readCfrIndexCache(cachedProject.cfrIndex, sourceStamp);
+          } catch (err) {
+            console.warn('Ignoring unreadable CFR cache project', err);
+          }
+        }
+      }
+      setMainFileMeta({ ffprobeMeta, stats: { size: fileStats.size, atime: fileStats.atimeMs, mtime: fileStats.mtimeMs, ctime: fileStats.ctimeMs, birthtime: fileStats.birthtimeMs }, cfrIndexCache });
       setCopyStreamIdsForPath(fp, () => copyStreamIdsForPathNew);
       setDetectedFileFormat(fileFormatNew);
       if (outFormatLocked) {
@@ -1739,7 +1769,7 @@ function App() {
       resetState();
       throw err;
     }
-  }, [storeProjectInWorkingDir, setWorking, loadEdlFile, getEdlFilePath, enableImportChapters, ensureAccessToSourceDir, loadCutSegments, autoLoadTimecode, enableNativeHevc, ensureWritableOutDir, customOutDir, resetState, clearSegColorCounter, setCopyStreamIdsForPath, setDetectedFileFormat, outFormatLocked, setUsingDummyVideo, setPreviewFilePath, html5ifyAndLoadWithPreferences, setFileFormat, showNotification, showPreviewFileLoadedMessage, showNotNativelySupportedMessage]);
+  }, [storeProjectInWorkingDir, setWorking, getEdlFilePath, enableImportChapters, ensureAccessToSourceDir, loadCutSegments, autoLoadTimecode, enableNativeHevc, ensureWritableOutDir, customOutDir, resetState, clearSegColorCounter, setCopyStreamIdsForPath, setDetectedFileFormat, outFormatLocked, setUsingDummyVideo, setPreviewFilePath, html5ifyAndLoadWithPreferences, setFileFormat, showNotification, showPreviewFileLoadedMessage, showNotNativelySupportedMessage]);
 
   const toggleLastCommands = useCallback(() => setLastCommandsVisible((val) => !val), []);
   const toggleSettings = useCallback(() => setSettingsVisible((val) => !val), []);
@@ -2513,9 +2543,9 @@ function App() {
   const tryExportEdlFile = useCallback(async (type: EdlExportType) => {
     if (!checkFileOpened() || selectedSegments.length === 0) return;
     await withErrorHandling(async () => {
-      await exportEdlFile({ type, cutSegments: selectedSegments, customOutDir, filePath, getFrameCount });
+      await exportEdlFile({ type, cutSegments: selectedSegments, customOutDir, filePath, getFrameCount, cfrIndex: cfrIndex.cache });
     }, i18n.t('Failed to export project'));
-  }, [checkFileOpened, customOutDir, filePath, getFrameCount, selectedSegments, withErrorHandling]);
+  }, [checkFileOpened, customOutDir, filePath, getFrameCount, selectedSegments, withErrorHandling, cfrIndex.cache]);
 
   const importEdlFile = useCallback(async (type: EdlImportType) => {
     if (!checkFileOpened()) return;

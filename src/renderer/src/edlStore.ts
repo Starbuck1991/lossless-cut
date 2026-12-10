@@ -11,6 +11,7 @@ import { llcProjectV1Schema, llcProjectV2Schema } from './types';
 import { mapSaveableSegments } from './segments';
 import isDev from './isDev';
 import { basename } from './util/path';
+import type { CfrIndexCache } from '../../common/cfrCutPlan.js';
 
 const { readFile, writeFile } = window.require('node:fs/promises');
 const cueParser = window.require('cue-parser');
@@ -82,15 +83,19 @@ export async function saveSrt(path: string, cutSegments: SegmentBase[]) {
   await writeFile(path, formatSrt(cutSegments));
 }
 
-export async function saveLlcProject({ savePath, mediaFilePath, cutSegments }: {
+export async function saveLlcProject({ savePath, mediaFilePath, cutSegments, cfrIndex, cfrIndexOnly }: {
   savePath: string,
   mediaFilePath: string,
   cutSegments: StateSegment[],
+  cfrIndex?: CfrIndexCache | undefined,
+  cfrIndexOnly?: boolean | undefined,
 }) {
   const projectData: LlcProject = {
     version: 2,
     mediaFileName: basename(mediaFilePath),
     cutSegments: mapSaveableSegments(cutSegments),
+    ...(cfrIndex != null && { cfrIndex }),
+    ...(cfrIndex != null && cfrIndexOnly && { cfrIndexOnly: true }),
   };
   await writeFile(savePath, JSON5.stringify(projectData, null, 2));
 }
@@ -182,7 +187,8 @@ export async function askForEdlImport({ type, fps, fileDuration, defaultPath }: 
   return readEdlFile({ type, path: firstFilePath, fps });
 }
 
-export async function exportEdlFile({ type, cutSegments, customOutDir, filePath, getFrameCount }: {
+export async function exportEdlFile({ type, cutSegments, customOutDir, filePath, getFrameCount, cfrIndex }: {
+  cfrIndex?: CfrIndexCache | undefined,
   type: EdlExportType,
   cutSegments: StateSegment[],
   customOutDir?: string | undefined,
@@ -228,6 +234,6 @@ export async function exportEdlFile({ type, cutSegments, customOutDir, filePath,
   else if (type === 'tsv-human') await saveTsv(savePath, cutSegments);
   else if (type === 'csv-human') await saveCsvHuman(savePath, cutSegments);
   else if (type === 'csv-frames') await saveCsvFrames({ path: savePath, cutSegments, getFrameCount });
-  else if (type === 'llc') await saveLlcProject({ savePath, mediaFilePath: filePath, cutSegments });
+  else if (type === 'llc') await saveLlcProject({ savePath, mediaFilePath: filePath, cutSegments, cfrIndex });
   else if (type === 'srt') await saveSrt(savePath, cutSegments);
 }

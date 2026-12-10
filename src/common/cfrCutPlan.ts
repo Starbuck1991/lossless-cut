@@ -5,6 +5,50 @@ export type CfrPlannedSegment = CfrSegment & { startFrame: number, endFrame: num
 export type CfrCut = CfrPlannedSegment & { members: number[] };
 export type CfrTimelineIndex = { boundaries: CfrBoundary[], nominalRate: number };
 
+// Increment independently of the LLC project format when index semantics change.
+export const cfrIndexVersion = 1;
+export type CfrSourceStamp = { size: number, mtimeMs: number };
+export type CfrIndexCache = CfrSourceStamp & {
+  version: typeof cfrIndexVersion,
+  nominalRate: number | null,
+  boundaries: CfrBoundary[],
+};
+
+export function sameCfrSource(a: CfrSourceStamp, b: CfrSourceStamp) {
+  return a.size === b.size && a.mtimeMs === b.mtimeMs;
+}
+
+export function makeCfrIndexCache(index: CfrTimelineIndex, source: CfrSourceStamp): CfrIndexCache {
+  return { ...source, version: cfrIndexVersion, nominalRate: Number.isFinite(index.nominalRate) && index.nominalRate > 0 ? index.nominalRate : null, boundaries: index.boundaries };
+}
+
+// The cache is disposable. A malformed or outdated index must never invalidate
+// the project or replace a new scan of the actual source.
+export function readCfrIndexCache(value: unknown, source: CfrSourceStamp): CfrIndexCache | undefined {
+  if (typeof value !== 'object' || value == null) return undefined;
+  const { version, size, mtimeMs, nominalRate, boundaries } = value as Record<string, unknown>;
+  if (version !== cfrIndexVersion || typeof size !== 'number' || typeof mtimeMs !== 'number'
+    || !Number.isSafeInteger(size) || size <= 0 || !Number.isFinite(mtimeMs)
+    || !sameCfrSource({ size, mtimeMs }, source)
+    || !(nominalRate === null || (typeof nominalRate === 'number' && Number.isFinite(nominalRate) && nominalRate > 0))
+    || !Array.isArray(boundaries) || boundaries.length < 2) return undefined;
+  const validated: CfrBoundary[] = [];
+  for (const raw of boundaries as unknown[]) {
+    if (typeof raw !== 'object' || raw == null) return undefined;
+    const { frame, time } = raw as Record<string, unknown>;
+    if (typeof frame !== 'number' || !Number.isSafeInteger(frame) || frame < 0
+      || typeof time !== 'number' || !Number.isFinite(time) || time < 0) return undefined;
+    const prev = validated.at(-1);
+    if (prev == null ? frame !== 0 || time !== 0 : frame <= prev.frame || time <= prev.time) return undefined;
+    validated.push({ frame, time });
+  }
+  return { version, size, mtimeMs, nominalRate, boundaries: validated };
+}
+
+export function cfrIndexFromCache(cache: CfrIndexCache): CfrTimelineIndex {
+  return { boundaries: cache.boundaries, nominalRate: cache.nominalRate ?? NaN };
+}
+
 function lowerBoundary(boundaries: CfrBoundary[], time: number, strict: boolean) {
   let lo = 0;
   let hi = boundaries.length;

@@ -38,6 +38,9 @@ export const llcProjectV1Schema = z.object({
 export const llcProjectV2Schema = z.object({
   version: z.literal(2),
   mediaFileName: z.string().optional(),
+  // Disposable extension: malformed cache data cannot prevent segment loading.
+  cfrIndex: z.unknown().optional(),
+  cfrIndexOnly: z.unknown().optional(),
   cutSegments: z.object({
     start: z.number(),
     end: z.number().optional(),

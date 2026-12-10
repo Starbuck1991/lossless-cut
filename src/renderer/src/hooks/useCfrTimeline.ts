@@ -1,26 +1,40 @@
 import { useEffect, useMemo, useState } from 'react';
-import { planCfrCuts } from '../../../common/cfrCutPlan.js';
-import type { CfrTimelineIndex, CfrSegment } from '../../../common/cfrCutPlan.js';
+import { cfrIndexFromCache, makeCfrIndexCache, planCfrCuts, sameCfrSource } from '../../../common/cfrCutPlan.js';
+import type { CfrIndexCache, CfrSegment } from '../../../common/cfrCutPlan.js';
 import mainApi from '../mainApi';
+import { readFileStats } from '../util';
 
-type IndexState = { source: string, identity: object, index?: CfrTimelineIndex, error?: string };
+type SourceIdentity = { stats: { size: number | bigint, mtime: number }, cfrIndexCache?: CfrIndexCache | undefined };
+type IndexState = { source: string, identity: SourceIdentity, cache?: CfrIndexCache, error?: string };
 
-// Only the current source is cached. Switching files or disabling CFR cancels
-// an outstanding scan; stale responses cannot change the visible timeline.
+// A valid project index is reused without probing video packets. Keep the cache
+// available even with CFR disabled, so ordinary project saves retain it.
 export default function useCfrTimeline({ filePath, identity, enabled }: {
-  filePath: string | undefined, identity: object | undefined, enabled: boolean,
+  filePath: string | undefined, identity: SourceIdentity | undefined, enabled: boolean,
 }) {
   const [state, setState] = useState<IndexState>();
   const cached = state?.source === filePath && state?.identity === identity ? state : undefined;
-  const index = cached?.index;
+  const cache = filePath == null ? undefined : cached?.cache ?? identity?.cfrIndexCache;
   const error = cached?.error;
+  const index = useMemo(() => cache == null ? undefined : cfrIndexFromCache(cache), [cache]);
   useEffect(() => {
     if (!enabled || filePath == null || identity == null || index != null || error != null) return undefined;
     const requestId = crypto.randomUUID();
     let active = true;
-    void mainApi.readCfrIndex(filePath, requestId).then((result) => {
-      if (active) setState({ source: filePath, identity, index: result });
-    }).catch((err: unknown) => {
+    const source = { size: Number(identity.stats.size), mtimeMs: identity.stats.mtime };
+    async function readIndex(input: string, sourceIdentity: SourceIdentity) {
+      // Verify the source before and after the scan so a changing video cannot
+      // produce a cache that is falsely associated with the original metadata.
+      const before = await readFileStats(input);
+      if (!active) return;
+      if (!sameCfrSource(source, { size: Number(before.size), mtimeMs: Number(before.mtimeMs) })) throw new Error('Source changed; reopen the video.');
+      const result = await mainApi.readCfrIndex(input, requestId);
+      if (!active) return;
+      const after = await readFileStats(input);
+      if (!sameCfrSource(source, { size: Number(after.size), mtimeMs: Number(after.mtimeMs) })) throw new Error('Source changed; reopen the video.');
+      if (active) setState({ source: input, identity: sourceIdentity, cache: makeCfrIndexCache(result, source) });
+    }
+    void readIndex(filePath, identity).catch((err: unknown) => {
       if (active) setState({ source: filePath, identity, error: err instanceof Error ? err.message : String(err) });
     });
     return () => {
@@ -30,11 +44,11 @@ export default function useCfrTimeline({ filePath, identity, enabled }: {
   }, [enabled, filePath, identity, index, error]);
 
   return useMemo(() => {
-    if (!enabled) return { status: 'off' as const };
-    if (error != null) return { status: 'error' as const, error };
-    if (index == null) return { status: 'loading' as const };
-    return { status: 'ready' as const, index };
-  }, [enabled, error, index]);
+    if (!enabled) return { status: 'off' as const, cache };
+    if (error != null) return { status: 'error' as const, error, cache };
+    if (index == null) return { status: 'loading' as const, cache };
+    return { status: 'ready' as const, index, cache };
+  }, [enabled, error, index, cache]);
 }
 
 // Plan from the same immutable index exposed to the manual editing controls.
