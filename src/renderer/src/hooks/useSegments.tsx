@@ -21,8 +21,8 @@ import type { DefiniteSegmentBase, ParseTimecode, SegmentBase, SegmentToExport, 
 import { segmentTagsSchema } from '../types';
 import safeishEval from '../worker/eval';
 import type { FFprobeFormat, FFprobeStream } from '../../../common/ffprobe';
-import { nearestCfrBoundary } from '../../../common/cfrCutPlan.js';
-import type { CfrBoundary } from '../../../common/cfrCutPlan.js';
+import { getCfrEditBoundaries, nearestCfrBoundary } from '../../../common/cfrCutPlan.js';
+import type { CfrBoundary, CfrTimelineIndex } from '../../../common/cfrCutPlan.js';
 import type { HandleError } from '../contexts';
 import type { ShowGenericDialog } from '../components/GenericDialog';
 import { useGenericDialogContext } from '../components/GenericDialog';
@@ -41,10 +41,11 @@ const { ffmpeg: { blackDetect, silenceDetect } } = remote.require('./index.js');
 
 const offsetSegments = (segments: DefiniteSegmentBase[], offset: number) => segments.map((s) => ({ start: s.start + offset, end: s.end + offset }));
 
-function useSegments({ filePath, snapBoundaries, snapSourceEnd, workingRef, setWorking, setProgress, videoStream, fileDuration, getRelevantTime, maxLabelLength, checkFileOpened, invertCutSegments, segmentsToChaptersOnly, timecodePlaceholder, parseTimecode, appendFfmpegCommandLog, fileDurationNonZero, mainFileMeta, seekAbs, activeVideoStreamIndex, activeAudioStreamIndexes, handleError, showGenericDialog, simpleMode, ffmpegHwaccel }: {
+function useSegments({ filePath, snapBoundaries, snapSourceEnd, cfrSnapIndex, workingRef, setWorking, setProgress, videoStream, fileDuration, getRelevantTime, maxLabelLength, checkFileOpened, invertCutSegments, segmentsToChaptersOnly, timecodePlaceholder, parseTimecode, appendFfmpegCommandLog, fileDurationNonZero, mainFileMeta, seekAbs, activeVideoStreamIndex, activeAudioStreamIndexes, handleError, showGenericDialog, simpleMode, ffmpegHwaccel }: {
   filePath?: string | undefined,
   snapBoundaries: CfrBoundary[] | undefined,
   snapSourceEnd: number | undefined,
+  cfrSnapIndex: CfrTimelineIndex | undefined,
   workingRef: RefObject<boolean>,
   setWorking: (w: { text: string, abortController?: AbortController } | undefined) => void,
   setProgress: (a: number | undefined) => void,
@@ -446,9 +447,9 @@ function useSegments({ filePath, snapBoundaries, snapSourceEnd, workingRef, setW
 
   const snapDuration = snapBoundaries == null ? undefined : snapSourceEnd;
   const editDuration = fileDuration == null ? undefined : Math.max(fileDuration, snapDuration ?? 0);
-  const snapManualTime = useCallback((time: number, minExclusive = -Infinity, maxExclusive = Infinity) => (
-    snapBoundaries == null ? time : nearestCfrBoundary(snapBoundaries, time, minExclusive, maxExclusive)
-  ), [snapBoundaries]);
+  const snapManualTime = useCallback((time: number, minExclusive = -Infinity, maxExclusive = Infinity, edge?: 'start' | 'end', opposite?: number) => (
+    snapBoundaries == null ? time : nearestCfrBoundary(cfrSnapIndex != null && edge != null ? getCfrEditBoundaries(cfrSnapIndex, edge, opposite) : snapBoundaries, time, minExclusive, maxExclusive)
+  ), [snapBoundaries, cfrSnapIndex]);
 
   const updateSegAtIndex = useCallback<UpdateSegAtIndex>((index, newProps) => {
     if (index < 0) return;
@@ -470,26 +471,34 @@ function useSegments({ filePath, snapBoundaries, snapSourceEnd, workingRef, setW
     if (type === 'start') {
       invariant(time != null);
       if (segment.end != null && time >= segment.end) return fail();
-      const start = snapManualTime(clamp(time), -Infinity, Math.min(segment.end ?? Infinity, snapDuration ?? Infinity));
+      const initialCfr = cfrSnapIndex != null && segment.initial;
+      const start = snapManualTime(clamp(time), -Infinity, Math.min(segment.end ?? Infinity, snapDuration ?? Infinity), 'start', initialCfr ? undefined : segment.end);
       if (start == null) return;
-      updateSegAtIndex(segmentIndex, { start });
+      // The untouched full-file placeholder may itself span bad regions.
+      // Its first edit establishes a real segment within the chosen run.
+      const end = initialCfr && segment.end != null ? snapManualTime(segment.end, start, Infinity, 'end', start) : segment.end;
+      if (initialCfr && segment.end != null && end == null) return;
+      updateSegAtIndex(segmentIndex, { start, ...(initialCfr && { end }) });
       return start;
     } else if (type === 'end') {
       if (time != null && time <= segment.start) return fail();
-      const end = time == null ? undefined : snapManualTime(clamp(time), segment.start);
+      const initialCfr = cfrSnapIndex != null && segment.initial;
+      const end = time == null ? undefined : snapManualTime(clamp(time), segment.start, Infinity, 'end', initialCfr ? undefined : segment.start);
       if (time != null && end == null) return;
-      updateSegAtIndex(segmentIndex, { end });
+      const start = initialCfr && end != null ? snapManualTime(segment.start, -Infinity, end, 'start', end) : segment.start;
+      if (start == null) return;
+      updateSegAtIndex(segmentIndex, { end, ...(initialCfr && { start }) });
       return end;
     } else {
       invariant(time != null);
-      const start = snapManualTime(clamp(time), -Infinity, segment.end == null ? Infinity : snapDuration ?? Infinity);
+      const start = snapManualTime(clamp(time), -Infinity, segment.end == null ? Infinity : snapDuration ?? Infinity, 'start');
       if (start == null) return;
-      const end = segment.end == null ? undefined : snapManualTime(clamp(time + (moveDuration ?? (segment.end - segment.start))), start);
+      const end = segment.end == null ? undefined : snapManualTime(clamp(time + (moveDuration ?? (segment.end - segment.start))), start, Infinity, 'end', start);
       if (segment.end != null && end == null) return;
       updateSegAtIndex(segmentIndex, { start, ...(segment.end != null && { end }) });
       return start;
     }
-  }, [currentSegIndexSafe, cutSegments, fileDuration, snapDuration, snapManualTime, updateSegAtIndex]);
+  }, [currentSegIndexSafe, cutSegments, fileDuration, snapDuration, snapManualTime, updateSegAtIndex, cfrSnapIndex]);
 
   const modifySelectedSegmentTimes = useCallback(async (transformSegment: <T extends SegmentBase>(s: T) => Promise<T> | T, concurrency = 5) => {
     const newSegments = await pMap(cutSegments, async (segment) => {
@@ -563,12 +572,12 @@ function useSegments({ filePath, snapBoundaries, snapSourceEnd, workingRef, setW
     try {
       const requestedStart = getRelevantTime();
       if (fileDuration == null || requestedStart >= fileDuration) return;
-      const suggestedStart = snapManualTime(requestedStart, -Infinity, snapDuration ?? Infinity);
+      const suggestedStart = snapManualTime(requestedStart, -Infinity, snapDuration ?? Infinity, 'start');
       if (suggestedStart == null) return;
 
       const initial = isInitialSegment(cutSegments);
 
-      const suggestedEnd = simpleMode ? snapManualTime(Math.min(suggestedStart + 10, snapDuration ?? fileDuration), suggestedStart) : undefined;
+      const suggestedEnd = simpleMode ? snapManualTime(Math.min(suggestedStart + 10, snapDuration ?? fileDuration), suggestedStart, Infinity, 'end', suggestedStart) : undefined;
       if (simpleMode && suggestedEnd == null) return;
       const newSegment = createIndexedSegment({ segment: { start: suggestedStart, end: suggestedEnd }, incrementCount: !initial });
 
@@ -702,7 +711,12 @@ function useSegments({ filePath, snapBoundaries, snapSourceEnd, workingRef, setW
 
     const getNewName = (oldName: string, suffix: string) => oldName && `${segment.name} ${suffix}`;
 
-    const splitTime = snapManualTime(relevantTime, segment.start, segment.end);
+    // Both resulting intervals must belong to validated runs.
+    const splitTime = cfrSnapIndex == null ? snapManualTime(relevantTime, segment.start, segment.end) : (() => {
+      if (segment.end == null) return undefined;
+      const starts = new Set(getCfrEditBoundaries(cfrSnapIndex, 'start', segment.end).map(({ frame }) => frame));
+      return nearestCfrBoundary(getCfrEditBoundaries(cfrSnapIndex, 'end', segment.start).filter(({ frame }) => starts.has(frame)), relevantTime, segment.start, segment.end);
+    })();
     if (splitTime == null || segment.start === splitTime || segment.end === splitTime) return;
 
     const firstPart = createIndexedSegment({ segment: { name: getNewName(segment.name, '1'), start: segment.start, end: splitTime }, incrementCount: false });
@@ -711,7 +725,7 @@ function useSegments({ filePath, snapBoundaries, snapSourceEnd, workingRef, setW
     const newSegments = [...cutSegments];
     newSegments.splice(firstSegmentAtCursorIndex, 1, firstPart, secondPart);
     safeSetCutSegments(newSegments);
-  }, [createIndexedSegment, cutSegments, findSegmentsAtCursor, getRelevantTime, safeSetCutSegments, snapManualTime]);
+  }, [createIndexedSegment, cutSegments, findSegmentsAtCursor, getRelevantTime, safeSetCutSegments, snapManualTime, cfrSnapIndex]);
 
   const createNumSegments = useCallback(async () => {
     if (!checkFileOpened() || currentCutSegOrWholeTimeline.duration <= 0) return;

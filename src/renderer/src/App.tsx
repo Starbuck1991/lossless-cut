@@ -18,7 +18,7 @@ import { Theme } from '@radix-ui/themes';
 import useTimelineScroll from './hooks/useTimelineScroll';
 import useUserSettingsRoot from './hooks/useUserSettingsRoot';
 import { getCfrExportMode } from '../../common/cfrExportMode.js';
-import { getValidatedCfrBoundaries, readCfrIndexCache } from '../../common/cfrCutPlan.js';
+import { getCfrEditBoundaries, getCfrInvalidIntervals, getValidatedCfrBoundaries, readCfrIndexCache } from '../../common/cfrCutPlan.js';
 import type { CfrIndexCache } from '../../common/cfrCutPlan.js';
 import useFfmpegOperations, { maybeMkDeepOutDir, OutputNotWritableError } from './hooks/useFfmpegOperations';
 import useKeyframes from './hooks/useKeyframes';
@@ -371,16 +371,26 @@ function App() {
   const cfrBoundaries = useMemo(() => cfrIndex.status === 'ready' ? getValidatedCfrBoundaries(cfrIndex.index) : undefined, [cfrIndex]);
   const nativeSnapMode = !preserveCfr && filePath != null && activeVideoStream != null && isDurationValid(fileDuration);
   const nativeSnap = useNativeSnapIndex({ filePath, identity: mainFileMeta, streamIndex: activeVideoStream?.index, enabled: nativeSnapMode && cfrSnap, smartCut: enableSmartCut, duration: fileDuration });
-  const snapAvailable = nativeSnapMode || (cfrBoundaries != null && cfrBoundaries.length > 1);
+  const snapAvailable = nativeSnapMode || (cfrBoundaries != null && cfrBoundaries.length > 1) || (preserveCfr && cfrSnap);
   // An enabled native magnet must not silently accept unsnapped cuts while
   // its index is pending or unavailable. Turning it off always restores editing.
-  const snapBoundaries = !cfrSnap ? undefined : nativeSnapMode ? nativeSnap.boundaries ?? [] : cfrBoundaries != null && cfrBoundaries.length > 1 ? cfrBoundaries : undefined;
+  const snapBoundaries = !cfrSnap ? undefined : nativeSnapMode ? nativeSnap.boundaries ?? [] : preserveCfr ? cfrBoundaries ?? [] : undefined;
+  const cfrSnapIndex = cfrSnap && cfrIndex.status === 'ready' ? cfrIndex.index : undefined;
   const snapSourceEnd = nativeSnapMode ? fileDuration : cfrIndex.status === 'ready' ? cfrIndex.index.sourceEnd : undefined;
 
   const {
     cutSegments, cutSegmentsHistory, createSegmentsFromKeyframes, shuffleSegments, detectBlackScenes, detectSilentScenes, detectSceneChanges, removeSegment, invertAllSegments, fillSegmentsGaps, combineOverlappingSegments, combineSelectedSegments, modifySelectedSegmentTimes, alignSegmentTimesToKeyframes, updateSegOrder, updateSegOrders, reorderSegsByStartTime, addSegment, setCutStart, setCutEnd, labelSegment, splitCurrentSegment, focusSegmentAtCursor, selectSegmentsAtCursor, createNumSegments, createFixedDurationSegments, createFixedByteSizedSegments, createRandomSegments, getSegEstimatedSize, haveInvalidSegs, currentSegIndexSafe, currentCutSeg, inverseCutSegments, clearSegments, clearSegColorCounter, loadCutSegments, setCutTime, setCurrentSegIndex, labelSelectedSegments, deselectAllSegments, selectAllSegments, selectOnlyCurrentSegment, toggleCurrentSegmentSelected, invertSelectedSegments, removeSelectedSegments, selectSegmentsByLabel, selectSegmentsByExpr, selectAllMarkers, mutateSegmentsByExpr, toggleSegmentSelected, selectOnlySegment, selectedSegments, segmentsOrInverse, segmentsToExport, duplicateCurrentSegment, duplicateSegment, updateSegAtIndex, findSegmentsAtCursor, maybeCreateFullLengthSegment, currentCutSegOrWholeTimeline, segColorCounter,
-  } = useSegments({ filePath, snapBoundaries, snapSourceEnd, workingRef, setWorking, setProgress, videoStream: activeVideoStream, fileDuration, getRelevantTime, maxLabelLength, checkFileOpened, invertCutSegments, segmentsToChaptersOnly, timecodePlaceholder, parseTimecode, appendFfmpegCommandLog, fileDurationNonZero, mainFileMeta: mainFileMeta?.ffprobeMeta, seekAbs, activeVideoStreamIndex, activeAudioStreamIndexes, handleError, showGenericDialog, simpleMode, ffmpegHwaccel });
+  } = useSegments({ filePath, snapBoundaries, snapSourceEnd, cfrSnapIndex, workingRef, setWorking, setProgress, videoStream: activeVideoStream, fileDuration, getRelevantTime, maxLabelLength, checkFileOpened, invertCutSegments, segmentsToChaptersOnly, timecodePlaceholder, parseTimecode, appendFfmpegCommandLog, fileDurationNonZero, mainFileMeta: mainFileMeta?.ffprobeMeta, seekAbs, activeVideoStreamIndex, activeAudioStreamIndexes, handleError, showGenericDialog, simpleMode, ffmpegHwaccel });
 
+  const cfrEditPoints = useMemo(() => {
+    if (cfrIndex.status !== 'ready') return undefined;
+    const { index } = cfrIndex;
+    const initial = currentCutSeg?.initial;
+    const start = getCfrEditBoundaries(index, 'start', initial ? undefined : currentCutSeg?.end);
+    const end = getCfrEditBoundaries(index, 'end', initial ? undefined : currentCutSeg?.start);
+    return { start, end };
+  }, [cfrIndex, currentCutSeg]);
+  const cfrInvalidIntervals = useMemo(() => cfrIndex.status === 'ready' ? getCfrInvalidIntervals(cfrIndex.index) : undefined, [cfrIndex]);
   const cfrInputSegments = segmentsOrInverse.selected;
   const cfrPreview = useCfrTimelinePlan(cfrIndex, cfrInputSegments);
   const cfrPlan = cfrPreview.status === 'ready' ? cfrPreview.plan : undefined;
@@ -2892,7 +2902,9 @@ function App() {
                 <div style={bottomStyle}>
                   <Timeline
                     cfrOutputIntervals={cfrEffectiveSegments}
-                    cfrBoundaries={cfrBoundaries}
+                    cfrBoundaries={preserveCfr ? cfrBoundaries ?? [] : undefined}
+                    cfrEditPoints={cfrEditPoints}
+                    cfrInvalidIntervals={cfrInvalidIntervals}
                     frameRate={detectedFps}
                     shouldShowKeyframes={shouldShowKeyframes}
                     waveforms={waveforms}
@@ -2935,8 +2947,8 @@ function App() {
                     snapAvailable={snapAvailable}
                     snapBoundaryCount={nativeSnapMode ? nativeSnap.boundaries?.length : cfrBoundaries?.length}
                     snapMode={nativeSnapMode ? (enableSmartCut ? 'frame' : 'keyframe') : 'cfr'}
-                    snapIndexing={nativeSnapMode && cfrSnap && nativeSnap.boundaries == null && nativeSnap.error == null}
-                    snapError={nativeSnapMode && cfrSnap ? nativeSnap.error ?? (nativeSnap.boundaries?.length === 0 ? (cfrSpanish ? 'No se encontraron puntos de ajuste.' : 'No snapping points found.') : undefined) : undefined}
+                    snapIndexing={cfrSnap && (nativeSnapMode ? nativeSnap.boundaries == null && nativeSnap.error == null : cfrIndex.status === 'loading')}
+                    snapError={cfrSnap ? nativeSnapMode ? nativeSnap.error ?? (nativeSnap.boundaries?.length === 0 ? (cfrSpanish ? 'No se encontraron puntos de ajuste.' : 'No snapping points found.') : undefined) : cfrIndex.status === 'error' || cfrIndex.status === 'incompatible' ? cfrIndex.error : cfrIndex.status !== 'loading' && (cfrBoundaries?.length ?? 0) < 2 ? (cfrSpanish ? 'No hay puntos CFR válidos.' : 'No valid CFR boundaries.') : undefined : undefined}
                     zoom={zoom}
                     setZoom={zoomAbs}
                     timelineToggleComfortZoom={timelineToggleComfortZoom}

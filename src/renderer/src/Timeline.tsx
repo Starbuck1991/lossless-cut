@@ -91,6 +91,8 @@ const timelineHeight = 36;
 function Timeline({
   cfrOutputIntervals,
   cfrBoundaries,
+  cfrEditPoints,
+  cfrInvalidIntervals,
   frameRate,
   fileDurationNonZero,
   playerTime,
@@ -126,6 +128,8 @@ function Timeline({
 } : {
   cfrOutputIntervals: { start: number, end: number }[] | undefined,
   cfrBoundaries: CfrBoundary[] | undefined,
+  cfrEditPoints: { start: CfrBoundary[], end: CfrBoundary[] } | undefined,
+  cfrInvalidIntervals: { start: number, end: number }[] | undefined,
   frameRate: number | undefined,
   fileDurationNonZero: number,
   startTimeOffset: number,
@@ -175,7 +179,9 @@ function Timeline({
   const isZoomed = zoom > 1;
 
   // CFR uses the exact boundaries already indexed for the export plan, not an estimated frame grid.
-  const keyFramesInZoomWindow = useMemo(() => (zoomWindowEndTime == null ? [] : (cfrBoundaries ?? neighbouringKeyFrames).filter((f) => f.time >= zoomWindowStartTime && f.time <= zoomWindowEndTime)), [cfrBoundaries, neighbouringKeyFrames, zoomWindowEndTime, zoomWindowStartTime]);
+  const cfrStartTimes = useMemo(() => new Set(cfrEditPoints?.start.map(({ time }) => time)), [cfrEditPoints]);
+  const cfrEndTimes = useMemo(() => new Set(cfrEditPoints?.end.map(({ time }) => time)), [cfrEditPoints]);
+  const keyFramesInZoomWindow = useMemo(() => (zoomWindowEndTime == null ? [] : (cfrBoundaries ?? neighbouringKeyFrames).filter((f) => f.time >= zoomWindowStartTime && f.time <= zoomWindowEndTime && (cfrBoundaries == null || cfrStartTimes.has(f.time) || cfrEndTimes.has(f.time)))), [cfrBoundaries, neighbouringKeyFrames, zoomWindowEndTime, zoomWindowStartTime, cfrStartTimes, cfrEndTimes]);
 
   // Don't show keyframes if too packed together (at current zoom)
   // See https://github.com/mifi/lossless-cut/issues/259
@@ -527,9 +533,16 @@ function Timeline({
             <div key={`${interval.start}-${interval.end}`} style={{ position: 'absolute', bottom: 0, height: 3, left: `${(interval.start / fileDurationNonZero) * 100}%`, width: `${((interval.end - interval.start) / fileDurationNonZero) * 100}%`, backgroundColor: primaryColor, boxShadow: outlineShadow, pointerEvents: 'none' }} />
           ))}
 
+          {cfrInvalidIntervals?.map(({ start, end }) => (
+            <div key={start} style={{ position: 'absolute', top: 0, bottom: 0, left: `${(start / fileDurationNonZero) * 100}%`, width: `${((end - start) / fileDurationNonZero) * 100}%`, backgroundColor: 'rgba(220, 38, 38, .28)', pointerEvents: 'none' }} />
+          ))}
+
+          {/* Top marker: permitted entry. Bottom marker: permitted exit.
+              A boundary can have both roles, depending on the active segment. */}
           {showCutBoundaries && keyFramesInZoomWindow.map((f) => (
             <div key={f.time} style={{ position: 'absolute', top: 0, bottom: 0, left: `${(f.time / fileDurationNonZero) * 100}%`, marginLeft: -1, width: cfrBoundaries == null ? 1 : 2, background: cfrBoundaries == null ? 'var(--gray-10)' : primaryColor, boxShadow: cfrBoundaries == null ? '1px 0 0 var(--gray-1)' : outlineShadow, pointerEvents: 'none' }}>
-              {cfrBoundaries != null && <div style={{ position: 'absolute', top: 0, left: -2, width: 6, height: 5, background: primaryColor, boxShadow: outlineShadow, clipPath: 'polygon(0 0, 100% 0, 50% 100%)' }} />}
+              {cfrBoundaries != null && cfrStartTimes.has(f.time) && <div style={{ position: 'absolute', top: 0, left: -2, width: 6, height: 5, background: primaryColor, boxShadow: outlineShadow, clipPath: 'polygon(0 0, 100% 0, 50% 100%)' }} />}
+              {cfrBoundaries != null && cfrEndTimes.has(f.time) && <div style={{ position: 'absolute', bottom: 0, left: -2, width: 6, height: 5, background: primaryColor, boxShadow: outlineShadow, clipPath: 'polygon(50% 0, 100% 100%, 0 100%)' }} />}
             </div>
           ))}
 

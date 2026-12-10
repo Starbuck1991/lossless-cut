@@ -96,6 +96,47 @@ function lowerBoundary(boundaries: CfrBoundary[], time: number, strict: boolean)
   return lo;
 }
 
+// A boundary can be an entry, an exit, or both. An opposite edge restricts
+// candidates to a single compatible run (including outward alignment of
+// existing, unsnapped project edges). Runs may touch without being joinable.
+export function getCfrEditBoundaries(index: CfrTimelineIndex, edge: 'start' | 'end', opposite?: number): CfrBoundary[] {
+  const { boundaries, validRuns } = index;
+  if (opposite != null) {
+    if (!Number.isFinite(opposite) || opposite < 0 || opposite > index.sourceEnd + 0.00001) return [];
+    const pos = edge === 'start'
+      ? Math.min(boundaries.length - 1, lowerBoundary(boundaries, opposite, false))
+      : Math.max(0, lowerBoundary(boundaries, opposite, true) - 1);
+    const anchor = boundaries[pos]?.frame;
+    if (anchor == null) return [];
+    const run = validRuns.find(({ startFrame, endFrame }) => edge === 'start'
+      ? startFrame < anchor && anchor <= endFrame
+      : startFrame <= anchor && anchor < endFrame);
+    if (run == null) return [];
+    return boundaries.filter(({ frame }) => edge === 'start'
+      ? run.startFrame <= frame && frame < anchor
+      : anchor < frame && frame <= run.endFrame);
+  }
+  let runIndex = 0;
+  return boundaries.filter(({ frame }) => {
+    while (runIndex < validRuns.length && (edge === 'start' ? validRuns[runIndex]!.endFrame <= frame : validRuns[runIndex]!.endFrame < frame)) runIndex += 1;
+    const run = validRuns[runIndex];
+    return run != null && (edge === 'start' ? run.startFrame <= frame && frame < run.endFrame : run.startFrame < frame && frame <= run.endFrame);
+  });
+}
+
+export function getCfrInvalidIntervals(index: CfrTimelineIndex): CfrSegment[] {
+  const times = new Map(index.boundaries.map(({ frame, time }) => [frame, time]));
+  const gaps: CfrSegment[] = [];
+  let previous = 0;
+  for (const run of index.validRuns) {
+    const start = times.get(run.startFrame)!;
+    if (previous < start) gaps.push({ start: previous, end: start });
+    previous = times.get(run.endFrame)!;
+  }
+  if (previous < index.sourceEnd) gaps.push({ start: previous, end: index.sourceEnd });
+  return gaps;
+}
+
 // Find the nearest permitted boundary in either direction. Exclusive limits
 // prevent creating a zero-length segment or placing an entry at end-of-file.
 export function nearestCfrBoundary(boundaries: CfrBoundary[], time: number, minExclusive = -Infinity, maxExclusive = Infinity): number | undefined {
