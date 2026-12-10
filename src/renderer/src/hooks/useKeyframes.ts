@@ -13,7 +13,7 @@ import type { HandleError } from '../contexts';
 
 const toObj = (map: Frame[]) => Object.fromEntries(map.map((frame) => [frame.time, frame]));
 
-function useKeyframes({ keyframesEnabled, filePath, commandedTime, videoStream, detectedFps, ffmpegExtractWindow, maxKeyframes, currentCutSegOrWholeTimeline, setWorking, setMaxKeyframes, handleError }: {
+function useKeyframes({ keyframesEnabled, filePath, commandedTime, videoStream, detectedFps, ffmpegExtractWindow, maxKeyframes, setWorking, setMaxKeyframes, handleError }: {
   keyframesEnabled: boolean,
   filePath: string | undefined,
   commandedTime: number,
@@ -21,7 +21,6 @@ function useKeyframes({ keyframesEnabled, filePath, commandedTime, videoStream, 
   detectedFps: number | undefined,
   ffmpegExtractWindow: number,
   maxKeyframes: number,
-  currentCutSegOrWholeTimeline: { start: number, end: number },
   setWorking: (w: { text: string, abortController?: AbortController } | undefined) => void,
   setMaxKeyframes: (max: number) => void,
   handleError: HandleError,
@@ -89,8 +88,7 @@ function useKeyframes({ keyframesEnabled, filePath, commandedTime, videoStream, 
     // NOTE: you have to manually pass dependencies here, eslint doesn't recognize it
   }, 500, [keyframesEnabled, filePath, commandedTime, videoStream, ffmpegExtractWindow, maxKeyframes]);
 
-  const readAllKeyframes = useCallback(async () => {
-    const { start, end } = currentCutSegOrWholeTimeline;
+  const readAllKeyframes = useCallback(async ({ start, end }: { start: number, end: number }) => {
 
     if (!filePath || !videoStream) return;
     try {
@@ -104,7 +102,7 @@ function useKeyframes({ keyframesEnabled, filePath, commandedTime, videoStream, 
     } finally {
       setWorking(undefined);
     }
-  }, [currentCutSegOrWholeTimeline, filePath, handleError, setMaxKeyframes, setWorking, t, videoStream]);
+  }, [filePath, handleError, setMaxKeyframes, setWorking, t, videoStream]);
 
 
   return {

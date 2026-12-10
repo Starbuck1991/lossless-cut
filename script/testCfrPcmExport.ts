@@ -85,6 +85,10 @@ try {
   assert.equal(planCfrCuts(partial, [{ start: .1, end: 3.8 }]).validRate, false);
   assert.equal(readCfrIndexCache({ ...cached, version: 1 }, stamp), undefined);
   const nativeFrames = [{ time: 0, keyframe: true }, { time: .037, keyframe: false }, { time: .083, keyframe: false }, { time: .12, keyframe: true }, { time: .17, keyframe: false }];
+  const nativeMarks = nativeSnapBoundaries(nativeFrames, .2, false, false);
+  assert.deepEqual(nativeMarks.map((b) => b.time), [0, .12]);
+  assert.equal(nearestCfrBoundary(nativeMarks, .19), .12);
+  assert.deepEqual(nativeSnapBoundaries([], .2, false, false), []);
   const nativeKeys = nativeSnapBoundaries(nativeFrames, .2, false);
   const nativeAll = nativeSnapBoundaries(nativeFrames, .2, true);
   assert.deepEqual(nativeKeys.map((b) => b.time), [0, .12, .2]);

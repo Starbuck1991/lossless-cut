@@ -18,12 +18,11 @@ import { Theme } from '@radix-ui/themes';
 import useTimelineScroll from './hooks/useTimelineScroll';
 import useUserSettingsRoot from './hooks/useUserSettingsRoot';
 import { getCfrExportMode } from '../../common/cfrExportMode.js';
-import { getCfrEditBoundaries, getCfrInvalidIntervals, getValidatedCfrBoundaries, readCfrIndexCache } from '../../common/cfrCutPlan.js';
+import { getCfrEditBoundaries, getCfrInvalidIntervals, getValidatedCfrBoundaries, nativeSnapBoundaries, readCfrIndexCache } from '../../common/cfrCutPlan.js';
 import type { CfrIndexCache } from '../../common/cfrCutPlan.js';
 import useFfmpegOperations, { maybeMkDeepOutDir, OutputNotWritableError } from './hooks/useFfmpegOperations';
 import useKeyframes from './hooks/useKeyframes';
 import useCfrTimeline, { useCfrTimelinePlan } from './hooks/useCfrTimeline';
-import useNativeSnapIndex from './hooks/useNativeSnapIndex';
 import useWaveform from './hooks/useWaveform';
 import useKeyboard from './hooks/useKeyboard';
 import useFileFormatState from './hooks/useFileFormatState';
@@ -370,11 +369,14 @@ function App() {
   const cfrIndex = useCfrTimeline({ filePath, identity: mainFileMeta, enabled: cfrPreviewEnabled });
   const cfrBoundaries = useMemo(() => cfrIndex.status === 'ready' ? getValidatedCfrBoundaries(cfrIndex.index) : undefined, [cfrIndex]);
   const nativeSnapMode = !preserveCfr && filePath != null && activeVideoStream != null && isDurationValid(fileDuration);
-  const nativeSnap = useNativeSnapIndex({ filePath, identity: mainFileMeta, streamIndex: activeVideoStream?.index, enabled: nativeSnapMode && cfrSnap, smartCut: enableSmartCut, duration: fileDuration });
+  // Reuse exactly the native timeline's existing keyframe cache. The magnet
+  // never requests a packet scan, even in Smart Cut mode.
+  const { neighbouringKeyFrames, findNearestKeyFrameTime, keyframeByNumber, readAllKeyframes: readAllKeyframesInRange } = useKeyframes({ keyframesEnabled, filePath, commandedTime, videoStream: activeVideoStream, detectedFps, ffmpegExtractWindow, maxKeyframes, setWorking, setMaxKeyframes, handleError });
+  const nativeBoundaries = useMemo(() => nativeSnapMode && cfrSnap && fileDuration != null ? nativeSnapBoundaries(neighbouringKeyFrames, fileDuration, false, false) : undefined, [nativeSnapMode, cfrSnap, neighbouringKeyFrames, fileDuration]);
   const snapAvailable = nativeSnapMode || (cfrBoundaries != null && cfrBoundaries.length > 1) || (preserveCfr && cfrSnap);
-  // An enabled native magnet must not silently accept unsnapped cuts while
-  // its index is pending or unavailable. Turning it off always restores editing.
-  const snapBoundaries = !cfrSnap ? undefined : nativeSnapMode ? nativeSnap.boundaries ?? [] : preserveCfr ? cfrBoundaries ?? [] : undefined;
+  // No cached native marks means no magnetic cut, not an unsnapped cut.
+  // Turning the magnet off always restores manual editing.
+  const snapBoundaries = !cfrSnap ? undefined : nativeSnapMode ? nativeBoundaries ?? [] : preserveCfr ? cfrBoundaries ?? [] : undefined;
   const cfrSnapIndex = cfrSnap && cfrIndex.status === 'ready' ? cfrIndex.index : undefined;
   const snapSourceEnd = nativeSnapMode ? fileDuration : cfrIndex.status === 'ready' ? cfrIndex.index.sourceEnd : undefined;
 
@@ -608,7 +610,7 @@ function App() {
 
   const { thumbnailsSorted, setThumbnails } = useThumbnails({ filePath, zoomedDuration, zoomWindowStartTime, showThumbnails });
 
-  const { neighbouringKeyFrames, findNearestKeyFrameTime, keyframeByNumber, readAllKeyframes } = useKeyframes({ keyframesEnabled, filePath, commandedTime, videoStream: activeVideoStream, detectedFps, ffmpegExtractWindow, maxKeyframes, currentCutSegOrWholeTimeline, setWorking, setMaxKeyframes, handleError });
+  const readAllKeyframes = useCallback(() => readAllKeyframesInRange(currentCutSegOrWholeTimeline), [readAllKeyframesInRange, currentCutSegOrWholeTimeline]);
   const { waveforms, overviewWaveform, renderOverviewWaveform } = useWaveform({ filePath, relevantTime, waveformEnabled, audioStream: activeAudioStreams[0], ffmpegExtractWindow, fileDuration });
 
   const currentFrame = useMemo(() => {
@@ -2945,10 +2947,10 @@ function App() {
                   <BottomBar
                     cfrIndexing={cfrIndex.status === 'loading'}
                     snapAvailable={snapAvailable}
-                    snapBoundaryCount={nativeSnapMode ? nativeSnap.boundaries?.length : cfrBoundaries?.length}
-                    snapMode={nativeSnapMode ? (enableSmartCut ? 'frame' : 'keyframe') : 'cfr'}
-                    snapIndexing={cfrSnap && (nativeSnapMode ? nativeSnap.boundaries == null && nativeSnap.error == null : cfrIndex.status === 'loading')}
-                    snapError={cfrSnap ? nativeSnapMode ? nativeSnap.error ?? (nativeSnap.boundaries?.length === 0 ? (cfrSpanish ? 'No se encontraron puntos de ajuste.' : 'No snapping points found.') : undefined) : cfrIndex.status === 'error' || cfrIndex.status === 'incompatible' ? cfrIndex.error : cfrIndex.status !== 'loading' && (cfrBoundaries?.length ?? 0) < 2 ? (cfrSpanish ? 'No hay puntos CFR válidos.' : 'No valid CFR boundaries.') : undefined : undefined}
+                    snapBoundaryCount={nativeSnapMode ? nativeBoundaries?.length : cfrBoundaries?.length}
+                    snapMode={nativeSnapMode ? 'keyframe' : 'cfr'}
+                    snapIndexing={cfrSnap && !nativeSnapMode && cfrIndex.status === 'loading'}
+                    snapError={cfrSnap ? nativeSnapMode ? ((nativeBoundaries?.length ?? 0) === 0 ? (cfrSpanish ? 'No hay marcas nativas disponibles. Activa los fotogramas clave de LLC si están ocultos.' : 'No cached native keyframe marks. Enable LLC keyframes if disabled.') : undefined) : cfrIndex.status === 'error' || cfrIndex.status === 'incompatible' ? cfrIndex.error : cfrIndex.status !== 'loading' && (cfrBoundaries?.length ?? 0) < 2 ? (cfrSpanish ? 'No hay puntos CFR válidos.' : 'No valid CFR boundaries.') : undefined : undefined}
                     zoom={zoom}
                     setZoom={zoomAbs}
                     timelineToggleComfortZoom={timelineToggleComfortZoom}

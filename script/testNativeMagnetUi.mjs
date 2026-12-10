@@ -69,7 +69,7 @@ try {
   execFileSync(ffmpeg,['-hide_banner','-v','error','-f','lavfi','-i','testsrc2=size=128x72:rate=25:duration=8','-c:v','libx264','-preset','ultrafast','-g','50','-keyint_min','50','-sc_threshold','0','-pix_fmt','yuv420p','-an',media],{stdio:'inherit'});
   const server=createServer(); await new Promise(ok=>server.listen(0,'127.0.0.1',ok)); const port=server.address().port; await new Promise(ok=>server.close(ok));
   const config=join(temp,'config'); await mkdir(config);
-  await writeFile(join(config,'config.json'),JSON.stringify({version:2,language:'en',preserveCfr:false,cfrSnap:false,enableSmartCut:false,keyframeCut:true,simpleMode:false,autoSaveProjectFile:false,enableUpdateCheck:false,enableAskForFileOpenAction:false,reducedMotion:'always',hideNotifications:'all',windowBounds:{x:0,y:0,width:1200,height:800,isMaximized:false}}));
+  await writeFile(join(config,'config.json'),JSON.stringify({version:2,language:'en',preserveCfr:false,cfrSnap:false,enableSmartCut:false,keyframeCut:true,keyframesEnabled:true,simpleMode:false,autoSaveProjectFile:false,enableUpdateCheck:false,enableAskForFileOpenAction:false,reducedMotion:'always',hideNotifications:'all',windowBounds:{x:0,y:0,width:1200,height:800,isMaximized:false}}));
   app=spawn(exe,['--remote-debugging-port='+port,'--disable-networking','--config-dir',config,media],{stdio:'ignore',windowsHide:false});
   const page=await until(async()=>{const res=await fetch('http://127.0.0.1:'+port+'/json/list');const pages=await res.json();return pages.find(p=>p.type==='page' && p.url.includes('index.html'));},'Electron renderer');
   socket=new WebSocket(page.webSocketDebuggerUrl);
@@ -80,9 +80,9 @@ try {
   await expectTime('cut-end',8);
   assert.equal(await evaluate(el('cfr-toggle')+'.getAttribute("aria-pressed")'),'false');
   await click('magnet');
-  await until(()=>evaluate(el('magnet')+'.dataset.snapStatus === "ready"'), 'Native index ready');
+  await until(()=>evaluate(el('magnet')+'.dataset.snapStatus === "ready"'), 'Native keyframe cache ready');
   assert.equal(await evaluate(el('magnet')+'.dataset.snapMode'),'keyframe');
-  assert.equal(Number(await evaluate(el('magnet')+'.dataset.snapCount')),5);
+  assert.equal(Number(await evaluate(el('magnet')+'.dataset.snapCount')),4);
   await typeTime('cut-start','00:00:01.300');
   await expectTime('cut-start',2);
   await typeTime('cut-end','00:00:05.300');
@@ -90,7 +90,8 @@ try {
   await drag(2,3.3);
   await expectTime('cut-start',4);
   await drag(6,7.3);
-  await expectTime('cut-end',8);
+  await expectTime('cut-end',6);
+  assert.equal(await evaluate(el('magnet')+'.dataset.snapStatus'),'ready');
   await click('magnet');
   await typeTime('cut-start','00:00:01.300');
   await expectTime('cut-start',1.3);
