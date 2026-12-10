@@ -280,7 +280,10 @@ const CutTimeInput = memo(({ disabled, darkMode, cutTime, setCutTime, startTimeO
 
 function BottomBar({
   cfrIndexing,
-  cfrSnapAvailable,
+  snapAvailable,
+  snapMode,
+  snapIndexing,
+  snapError,
   zoom, setZoom, timelineToggleComfortZoom,
   isRotationSet, rotation, areWeCutting, increaseRotation, cleanupFilesDialog,
   captureSnapshot, onExportPress, segmentsToExport, hasVideo,
@@ -296,7 +299,10 @@ function BottomBar({
   currentFrame, playbackMode, displayTime, fileDurationNonZero, getFrameCount,
 }: {
   cfrIndexing: boolean,
-  cfrSnapAvailable: boolean,
+  snapAvailable: boolean,
+  snapMode: 'cfr' | 'keyframe' | 'frame',
+  snapIndexing: boolean,
+  snapError: string | undefined,
   zoom: number,
   setZoom: (fn: (z: number) => number) => void,
   timelineToggleComfortZoom: () => void,
@@ -404,11 +410,16 @@ function BottomBar({
     : preserveCfr
       ? (spanishCfr ? 'Preservar CFR (si aplica): activado. Pulsa para desactivar.' : 'Preserve CFR (if applicable): on. Click to disable.')
       : (spanishCfr ? 'Preservar CFR: desactivado. Pulsa para activar.' : 'Preserve CFR: off. Click to enable.');
-  const cfrSnapTitle = !cfrSnapAvailable
-    ? (spanishCfr ? 'Ajuste magnético: requiere CFR y el índice de fotogramas clave.' : 'Magnetic snapping: requires CFR and the keyframe index.')
-    : cfrSnap
-      ? (spanishCfr ? 'Ajuste magnético a puntos de corte CFR: activado. Pulsa para desactivar.' : 'Magnetic CFR boundary snapping: on. Click to disable.')
-      : (spanishCfr ? 'Ajuste magnético a puntos de corte CFR: desactivado. Pulsa para activar.' : 'Magnetic CFR boundary snapping: off. Click to enable.');
+  const snapTarget = snapMode === 'cfr' ? (spanishCfr ? 'puntos de corte CFR' : 'CFR cut boundaries')
+    : snapMode === 'frame' ? (spanishCfr ? 'fotogramas' : 'frames') : (spanishCfr ? 'fotogramas clave' : 'keyframes');
+  const snapTitle = !snapAvailable
+    ? (spanishCfr ? 'Ajuste magnético no disponible.' : 'Magnetic snapping unavailable.')
+    : snapError != null
+      ? (spanishCfr ? 'Ajuste magnético no disponible. Desactívalo para editar. ' : 'Magnetic snapping unavailable. Turn it off to edit. ') + snapError
+      : snapIndexing
+        ? (spanishCfr ? 'Ajuste magnético: leyendo fotogramas…' : 'Magnetic snapping: reading frames…')
+        : (spanishCfr ? 'Ajuste magnético a ' + snapTarget + (cfrSnap ? ': activado. Pulsa para desactivar.' : ': desactivado. Pulsa para activar.')
+          : 'Magnetic snapping to ' + snapTarget + (cfrSnap ? ': on. Click to disable.' : ': off. Click to enable.'));
   const actionTitle = useActionTitle();
 
   const rotationStr = `${rotation}°`;
@@ -668,12 +679,12 @@ function BottomBar({
               CFR{cfrIndexing && <FaHourglassHalf aria-hidden="true" style={{ marginLeft: '.3em', fontSize: '.8em', verticalAlign: 'baseline' }} />}
             </Button>
             <Button
-              title={cfrSnapTitle}
-              aria-label={cfrSnapTitle}
-              aria-pressed={cfrSnapAvailable && cfrSnap}
-              disabled={!cfrSnapAvailable}
+              title={snapTitle}
+              aria-label={snapTitle}
+              aria-pressed={snapAvailable && cfrSnap}
+              disabled={!snapAvailable}
               onClick={withBlur(() => setCfrSnap((value) => !value))}
-              style={{ width: '2.4em', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', verticalAlign: 'middle', height: '1.4em', padding: 0, marginLeft: '.3em', backgroundColor: !cfrSnapAvailable ? 'var(--gray-6)' : cfrSnap ? primaryColor : '#000', color: 'white' }}
+              style={{ width: '2.4em', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', verticalAlign: 'middle', height: '1.4em', padding: 0, marginLeft: '.3em', backgroundColor: !snapAvailable || snapError != null ? 'var(--gray-6)' : cfrSnap ? primaryColor : '#000', color: 'white' }}
             >
               <FaMagnet aria-hidden="true" style={{ display: 'block' }} />
             </Button>

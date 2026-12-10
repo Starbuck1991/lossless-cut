@@ -1,7 +1,7 @@
 import { mkdir, open, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, extname, join, parse, resolve } from 'node:path';
-import { cfrIndexFromCache, isValidatedCfrInterval, readCfrIndexCache, sameCfrSource } from '../common/cfrCutPlan.ts';
+import { cfrIndexFromCache, isValidatedCfrInterval, readCfrIndexCache, sameCfrSource } from '../common/cfrCutPlan.js';
 import type { CfrTimelineIndex, CfrPlannedSegment, CfrIndexCache, CfrValidRun } from '../common/cfrCutPlan.js';
 
 const containers = ['.mov', '.mp4', '.mkv'];

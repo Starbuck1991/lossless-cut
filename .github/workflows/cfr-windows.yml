@@ -24,7 +24,7 @@ jobs:
       - name: Check TypeScript
         run: yarn tsc
       - name: Verify lossless CFR and PCM export
-        run: node --experimental-strip-types script/testCfrPcmExport.ts ffmpeg/win32-x64/lib
+        run: node --experimental-strip-types --import ./script/registerCfrTestImports.mjs script/testCfrPcmExport.ts ffmpeg/win32-x64/lib
       - run: yarn build
       - name: Package portable Windows x64
         run: yarn electron-builder --win zip --x64 --publish never

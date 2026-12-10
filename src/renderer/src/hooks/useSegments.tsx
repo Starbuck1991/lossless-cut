@@ -41,10 +41,10 @@ const { ffmpeg: { blackDetect, silenceDetect } } = remote.require('./index.js');
 
 const offsetSegments = (segments: DefiniteSegmentBase[], offset: number) => segments.map((s) => ({ start: s.start + offset, end: s.end + offset }));
 
-function useSegments({ filePath, cfrSnapBoundaries, cfrSourceEnd, workingRef, setWorking, setProgress, videoStream, fileDuration, getRelevantTime, maxLabelLength, checkFileOpened, invertCutSegments, segmentsToChaptersOnly, timecodePlaceholder, parseTimecode, appendFfmpegCommandLog, fileDurationNonZero, mainFileMeta, seekAbs, activeVideoStreamIndex, activeAudioStreamIndexes, handleError, showGenericDialog, simpleMode, ffmpegHwaccel }: {
+function useSegments({ filePath, snapBoundaries, snapSourceEnd, workingRef, setWorking, setProgress, videoStream, fileDuration, getRelevantTime, maxLabelLength, checkFileOpened, invertCutSegments, segmentsToChaptersOnly, timecodePlaceholder, parseTimecode, appendFfmpegCommandLog, fileDurationNonZero, mainFileMeta, seekAbs, activeVideoStreamIndex, activeAudioStreamIndexes, handleError, showGenericDialog, simpleMode, ffmpegHwaccel }: {
   filePath?: string | undefined,
-  cfrSnapBoundaries: CfrBoundary[] | undefined,
-  cfrSourceEnd: number | undefined,
+  snapBoundaries: CfrBoundary[] | undefined,
+  snapSourceEnd: number | undefined,
   workingRef: RefObject<boolean>,
   setWorking: (w: { text: string, abortController?: AbortController } | undefined) => void,
   setProgress: (a: number | undefined) => void,
@@ -444,11 +444,11 @@ function useSegments({ filePath, cfrSnapBoundaries, cfrSourceEnd, workingRef, se
     safeSetCutSegments((existingSegments) => combineSelectedSegments2(existingSegments));
   }, [safeSetCutSegments]);
 
-  const snapDuration = cfrSnapBoundaries == null ? undefined : cfrSourceEnd;
+  const snapDuration = snapBoundaries == null ? undefined : snapSourceEnd;
   const editDuration = fileDuration == null ? undefined : Math.max(fileDuration, snapDuration ?? 0);
   const snapManualTime = useCallback((time: number, minExclusive = -Infinity, maxExclusive = Infinity) => (
-    cfrSnapBoundaries == null ? time : nearestCfrBoundary(cfrSnapBoundaries, time, minExclusive, maxExclusive)
-  ), [cfrSnapBoundaries]);
+    snapBoundaries == null ? time : nearestCfrBoundary(snapBoundaries, time, minExclusive, maxExclusive)
+  ), [snapBoundaries]);
 
   const updateSegAtIndex = useCallback<UpdateSegAtIndex>((index, newProps) => {
     if (index < 0) return;

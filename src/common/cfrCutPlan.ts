@@ -110,6 +110,19 @@ export function nearestCfrBoundary(boundaries: CfrBoundary[], time: number, minE
   return Math.abs(time - a) <= Math.abs(b - time) ? a : b;
 }
 
+// Use actual native packet timestamps, not a nominal FPS grid. EOF is an
+// admissible end boundary, not a frame at which another segment can start.
+export function nativeSnapBoundaries(frames: { time: number, keyframe: boolean }[], duration: number, smartCut: boolean): CfrBoundary[] {
+  if (!Number.isFinite(duration) || duration <= 0) return [];
+  const sorted = frames.filter((frame) => Number.isFinite(frame.time) && frame.time >= 0 && frame.time < duration && (smartCut || frame.keyframe)).sort((a, b) => a.time - b.time);
+  const boundaries: CfrBoundary[] = [];
+  for (const frame of sorted) {
+    if (boundaries.at(-1)?.time !== frame.time) boundaries.push({ frame: boundaries.length, time: frame.time });
+  }
+  if (boundaries.length > 0) boundaries.push({ frame: boundaries.length, time: duration });
+  return boundaries;
+}
+
 export function alignCfrCut(boundaries: CfrBoundary[], segment: CfrSegment): CfrPlannedSegment {
   const last = boundaries.at(-1);
   if (last == null || !Number.isFinite(segment.start) || !Number.isFinite(segment.end) || segment.start < 0 || segment.end <= segment.start || segment.end > last.time + 0.00001) throw new Error('CFR/PCM: Invalid segment.');
